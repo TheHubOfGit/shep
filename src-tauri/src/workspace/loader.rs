@@ -4,9 +4,9 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::config::{
-    CommandConfig, EditorSettings, GlobalConfig, GroupEntry, KeybindingSettings, ProjectSettings, RegisteredRepo,
-    RepoEntry, RepoInfo, TerminalSettings, UsageSettings, WorkspaceConfig,
-    normalize_terminal_settings,
+    CommandConfig, EditorSettings, GlobalConfig, GroupEntry, KeybindingSettings, LegacyUsageSettings,
+    ProjectSettings, RegisteredRepo, RepoEntry, RepoInfo, AssistantProvidersSettings,
+    TerminalSettings, UsageSettings, WorkspaceConfig, normalize_terminal_settings,
 };
 
 static CONFIG_CACHE: Mutex<Option<(GlobalConfig, SystemTime)>> = Mutex::new(None);
@@ -146,12 +146,47 @@ pub fn save_terminal_settings(settings: &TerminalSettings) -> Result<(), String>
 }
 
 pub fn load_usage_settings() -> Result<UsageSettings, String> {
-    Ok(load_global_config()?.usage)
+    let config = load_global_config()?;
+    let usage = config.usage;
+    if !usage.providers.is_empty() {
+        return Ok(usage.normalize());
+    }
+
+    // migrate legacy fixed-field usage settings if present in raw yaml
+    let path = global_config_path()?;
+    if path.exists() {
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        if let Ok(raw) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
+            if let Some(usage_value) = raw.get("usage") {
+                if usage_value.get("providers").is_none() {
+                    if let Ok(legacy) = serde_yaml::from_value::<LegacyUsageSettings>(usage_value.clone()) {
+                        let migrated = UsageSettings::from_legacy(legacy);
+                        save_usage_settings(&migrated)?;
+                        return Ok(migrated);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(usage.normalize())
 }
 
 pub fn save_usage_settings(settings: &UsageSettings) -> Result<(), String> {
     let mut config = load_global_config()?;
     config.usage = settings.clone();
+    save_global_config(&config)
+}
+
+pub fn load_assistant_providers_settings() -> Result<AssistantProvidersSettings, String> {
+    Ok(load_global_config()?.assistant_providers)
+}
+
+pub fn save_assistant_providers_settings(
+    settings: &AssistantProvidersSettings,
+) -> Result<(), String> {
+    let mut config = load_global_config()?;
+    config.assistant_providers = settings.clone();
     save_global_config(&config)
 }
 

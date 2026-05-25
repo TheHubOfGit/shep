@@ -21,7 +21,6 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(PtyManager::new())
         .manage(WorkspaceManager::new())
@@ -95,6 +94,8 @@ pub fn run() {
             commands::save_keybinding_settings,
             commands::get_terminal_settings,
             commands::save_terminal_settings,
+            commands::get_assistant_providers_settings,
+            commands::save_assistant_providers_settings,
             commands::list_monospace_families,
             commands::load_font_family,
             commands::open_in_editor,
@@ -133,6 +134,11 @@ pub fn run() {
             commands::check_command_exists,
             commands::get_usage_settings,
             commands::save_usage_settings,
+            commands::get_codexbar_cli_status,
+            commands::get_codexbar_providers,
+            commands::set_codexbar_provider_enabled,
+            commands::reorder_codexbar_providers,
+            commands::open_codexbar_app,
             commands::get_all_usage_snapshots,
             commands::get_usage_snapshot,
             commands::get_usage_details,

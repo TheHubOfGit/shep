@@ -10,14 +10,17 @@ import { useKeybindingStore } from "../../stores/useKeybindingStore";
 import { useProjectSettingsStore } from "../../stores/useProjectSettingsStore";
 import { useTerminalSettingsStore } from "../../stores/useTerminalSettingsStore";
 import { useUsageSettingsStore } from "../../stores/useUsageSettingsStore";
+import { useCodexbarProvidersStore } from "../../stores/useCodexbarProvidersStore";
+import { useAssistantProvidersStore } from "../../stores/useAssistantProvidersStore";
 import { useUpdateStore } from "../../stores/useUpdateStore";
-import { assistantLogoSrc, getAssistantLogoClass } from "../../lib/assistantLogos";
 import {
   FONT_SIZE_OPTIONS,
   TERMINAL_FONT_FAMILY,
 } from "../../lib/terminalConfig";
-import { ALL_USAGE_PROVIDERS } from "../usage/usageHelpers";
-import type { CursorStyle, BudgetMode, FontFamily } from "../../lib/types";
+import AgentOrderList from "./AgentOrderList";
+import UsageProviderOrderList from "./UsageProviderOrderList";
+import { openCodexbarApp } from "../../lib/tauri";
+import type { CursorStyle, FontFamily } from "../../lib/types";
 import { getErrorMessage } from "../../lib/errors";
 import { listMonospaceFamilies } from "../../lib/tauri";
 
@@ -85,13 +88,43 @@ export default function SettingsPanel() {
   const loadTermSettings = useTerminalSettingsStore((s) => s.loadSettings);
   const updateTermSettings = useTerminalSettingsStore((s) => s.updateSettings);
 
-  const usageSettings = useUsageSettingsStore((s) => s.settings);
   const usageHasLoaded = useUsageSettingsStore((s) => s.hasLoaded);
   const usageIsSaving = useUsageSettingsStore((s) => s.isSaving);
   const usageError = useUsageSettingsStore((s) => s.error);
+  const usageSettings = useUsageSettingsStore((s) => s.settings);
   const loadUsageSettings = useUsageSettingsStore((s) => s.loadSettings);
-  const updateProvider = useUsageSettingsStore((s) => s.updateProvider);
-  const [budgetInputs, setBudgetInputs] = useState<Record<string, string>>({});
+  const updateUsagePreferences = useUsageSettingsStore((s) => s.updateUsagePreferences);
+  const reorderCustomUsageProviders = useUsageSettingsStore((s) => s.reorderCustomUsageProviders);
+
+  const codexbarProviders = useCodexbarProvidersStore((s) => s.providers);
+  const codexbarHasLoaded = useCodexbarProvidersStore((s) => s.hasLoaded);
+  const codexbarSaving = useCodexbarProvidersStore((s) => s.isSaving);
+  const codexbarError = useCodexbarProvidersStore((s) => s.error);
+  const codexbarCliStatus = useCodexbarProvidersStore((s) => s.cliStatus);
+  const loadCodexbarProviders = useCodexbarProvidersStore((s) => s.loadProviders);
+  const setCodexbarEnabled = useCodexbarProvidersStore((s) => s.setEnabled);
+  const reorderCodexbarProviders = useCodexbarProvidersStore((s) => s.reorder);
+
+  const assistantProviders = useAssistantProvidersStore((s) => s.settings);
+  const apHasLoaded = useAssistantProvidersStore((s) => s.hasLoaded);
+  const apSaving = useAssistantProvidersStore((s) => s.isSaving);
+  const apError = useAssistantProvidersStore((s) => s.error);
+  const loadApSettings = useAssistantProvidersStore((s) => s.loadSettings);
+  const setBuiltinShown = useAssistantProvidersStore((s) => s.setBuiltinShown);
+  const reorderAgents = useAssistantProvidersStore((s) => s.reorderAgents);
+  const addAssistantCustom = useAssistantProvidersStore((s) => s.addCustom);
+  const removeAssistantCustom = useAssistantProvidersStore((s) => s.removeCustom);
+
+  const [customForm, setCustomForm] = useState({
+    id: "",
+    name: "",
+    command: "",
+    prependArgs: "",
+    yoloFlag: "",
+    modelFlag: "",
+    docsUrl: "",
+  });
+  const [customFormError, setCustomFormError] = useState<string | null>(null);
 
   const updateStatus = useUpdateStore((s) => s.status);
   const availableVersion = useUpdateStore((s) => s.availableVersion);
@@ -109,7 +142,9 @@ export default function SettingsPanel() {
     if (!kbHasLoaded) void loadKbSettings();
     if (!termHasLoaded) void loadTermSettings();
     if (!usageHasLoaded) void loadUsageSettings();
-  }, [hasLoaded, loadSettings, projectHasLoaded, loadProjectSettings, kbHasLoaded, loadKbSettings, termHasLoaded, loadTermSettings, usageHasLoaded, loadUsageSettings]);
+    if (!codexbarHasLoaded) void loadCodexbarProviders();
+    if (!apHasLoaded) void loadApSettings();
+  }, [hasLoaded, loadSettings, projectHasLoaded, loadProjectSettings, kbHasLoaded, loadKbSettings, termHasLoaded, loadTermSettings, usageHasLoaded, loadUsageSettings, codexbarHasLoaded, loadCodexbarProviders, apHasLoaded, loadApSettings]);
 
   useEffect(() => {
     let cancelled = false;
@@ -523,88 +558,252 @@ export default function SettingsPanel() {
         {termError && <div className="mt-2 text-sm text-red-300">{termError}</div>}
       </section>
 
+      {/* ── Agents ─────────────────────────────────────────── */}
+      <section className="settings-section">
+        <h2 className="section-label !p-0 settings-section__header">Agents</h2>
+        <p className="text-xs text-[var(--text-muted)] mb-3">
+          Choose which agents appear in the session launcher. Drag to reorder. Add custom CLI agents with your own command and flags.
+        </p>
+
+        <AgentOrderList
+          settings={assistantProviders}
+          disabled={apSaving}
+          onReorder={(agentId, toIndex) => void reorderAgents(agentId, toIndex)}
+          onSetBuiltinShown={(id, shown) => void setBuiltinShown(id, shown)}
+          onRemoveCustom={(id) => void removeAssistantCustom(id)}
+        />
+
+        <h3 className="text-xs uppercase tracking-wide text-[var(--text-muted)] mb-2 mt-4">Add custom agent</h3>
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              placeholder="id (my-cli)"
+              value={customForm.id}
+              onChange={(event) => setCustomForm((prev) => ({ ...prev, id: event.target.value }))}
+              className="usage-provider-row__budget-input"
+              style={{ width: 120 }}
+            />
+            <input
+              type="text"
+              placeholder="Display name"
+              value={customForm.name}
+              onChange={(event) => setCustomForm((prev) => ({ ...prev, name: event.target.value }))}
+              className="usage-provider-row__budget-input"
+              style={{ width: 140 }}
+            />
+            <input
+              type="text"
+              placeholder="command"
+              value={customForm.command}
+              onChange={(event) => setCustomForm((prev) => ({ ...prev, command: event.target.value }))}
+              className="usage-provider-row__budget-input"
+              style={{ width: 120 }}
+            />
+            <input
+              type="text"
+              placeholder="prepend args"
+              value={customForm.prependArgs}
+              onChange={(event) => setCustomForm((prev) => ({ ...prev, prependArgs: event.target.value }))}
+              className="usage-provider-row__budget-input"
+              style={{ width: 140 }}
+            />
+            <input
+              type="text"
+              placeholder="yolo flag"
+              value={customForm.yoloFlag}
+              onChange={(event) => setCustomForm((prev) => ({ ...prev, yoloFlag: event.target.value }))}
+              className="usage-provider-row__budget-input"
+              style={{ width: 120 }}
+            />
+            <input
+              type="text"
+              placeholder="model flag"
+              value={customForm.modelFlag}
+              onChange={(event) => setCustomForm((prev) => ({ ...prev, modelFlag: event.target.value }))}
+              className="usage-provider-row__budget-input"
+              style={{ width: 120 }}
+            />
+            <input
+              type="text"
+              placeholder="docs url"
+              value={customForm.docsUrl}
+              onChange={(event) => setCustomForm((prev) => ({ ...prev, docsUrl: event.target.value }))}
+              className="usage-provider-row__budget-input"
+              style={{ width: 180 }}
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={apSaving}
+            className="option-card option-card--compact self-start"
+            onClick={() => {
+              setCustomFormError(null);
+              const prependArgs = customForm.prependArgs
+                .split(/\s+/)
+                .map((arg) => arg.trim())
+                .filter((arg) => arg.length > 0);
+              void addAssistantCustom({
+                id: customForm.id,
+                name: customForm.name,
+                command: customForm.command,
+                prependArgs: prependArgs.length > 0 ? prependArgs : undefined,
+                yoloFlag: customForm.yoloFlag.trim() || null,
+                modelFlag: customForm.modelFlag.trim() || null,
+                docsUrl: customForm.docsUrl.trim() || null,
+              }).then((err) => {
+                if (err) {
+                  setCustomFormError(err);
+                  return;
+                }
+                setCustomForm({
+                  id: "",
+                  name: "",
+                  command: "",
+                  prependArgs: "",
+                  yoloFlag: "",
+                  modelFlag: "",
+                  docsUrl: "",
+                });
+              });
+            }}
+          >
+            Add agent
+          </button>
+
+          {customFormError && <div className="text-sm text-red-300">{customFormError}</div>}
+        </div>
+
+        {apSaving && <div className="mt-2 text-xs text-[var(--text-muted)]">Saving...</div>}
+        {apError && <div className="mt-2 text-sm text-red-300">{apError}</div>}
+      </section>
+
       {/* ── Usage ──────────────────────────────────────────── */}
       <section className="settings-section">
         <h2 className="section-label !p-0 settings-section__header">Usage Providers</h2>
+        <p className="text-xs text-[var(--text-muted)] mb-3">
+          Synced with CodexBar. Toggle visibility, set Shep budget overlays, and control sidebar display. Accounts and API keys stay in CodexBar.
+        </p>
 
-        <div className="usage-provider-grid">
-          {ALL_USAGE_PROVIDERS.map((provider) => {
-            const config = usageSettings[provider];
-            const logo = assistantLogoSrc[provider];
-            const label = provider === "claude"
-              ? "Claude"
-              : provider === "codex"
-                ? "Codex"
-                : provider === "gemini"
-                  ? "Gemini"
-                  : provider === "opencode"
-                    ? "opencode"
-                    : "pi";
-            const budgetInput = budgetInputs[provider] ?? (config.monthlyBudget != null ? String(config.monthlyBudget) : "");
-            return (
-              <div key={provider} className="usage-provider-row">
-                <span className="usage-provider-row__name">
-                  {logo && <img src={logo} alt="" width={18} height={18} className={`shrink-0 ${getAssistantLogoClass(provider) ?? ""}`} />}
-                  <span>{label}</span>
-                </span>
+        {!codexbarCliStatus?.available && (
+          <p className="text-xs text-[var(--text-muted)] mb-3">
+            CodexBar CLI not found. Install it from CodexBar → Settings → Advanced, or keep CodexBar.app in /Applications.
+          </p>
+        )}
 
-                <button
-                  onClick={() => void updateProvider(provider, { show: !config.show })}
-                  className={`option-card option-card--compact ${config.show ? "selected" : ""}`}
-                >
-                  {config.show ? "On" : "Off"}
-                </button>
-
-                {config.show && (
-                  <>
-                    {(["subscription", "custom"] as BudgetMode[]).map((mode) => (
-                      <button
-                        key={mode}
-                        onClick={() => void updateProvider(provider, { budgetMode: mode })}
-                        className={`option-card option-card--compact ${config.budgetMode === mode ? "selected" : ""}`}
-                      >
-                        <span className="capitalize">{mode}</span>
-                      </button>
-                    ))}
-
-                    {config.budgetMode === "custom" && (
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        inputMode="decimal"
-                        placeholder="$ / month"
-                        value={budgetInput}
-                        onChange={(event) =>
-                          setBudgetInputs((prev) => ({ ...prev, [provider]: event.target.value }))
-                        }
-                        onBlur={() => {
-                          const trimmed = budgetInput.trim();
-                          const nextBudget = trimmed === "" ? null : Number(trimmed);
-                          if (nextBudget == null || Number.isFinite(nextBudget)) {
-                            void updateProvider(provider, { monthlyBudget: nextBudget });
-                          }
-                          setBudgetInputs((prev) => {
-                            const next = { ...prev };
-                            delete next[provider];
-                            return next;
-                          });
-                        }}
-                        className="usage-provider-row__budget-input"
-                      />
-                    )}
-                  </>
-                )}
-              </div>
-            );
-          })}
+        <div className="settings-row">
+          <span className="settings-row__label">Show disabled</span>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void updateUsagePreferences({ showDisabledProviders: false })}
+              disabled={usageIsSaving}
+              className={`option-card option-card--compact ${!usageSettings.showDisabledProviders ? "selected" : ""}`}
+            >
+              Hide
+            </button>
+            <button
+              type="button"
+              onClick={() => void updateUsagePreferences({ showDisabledProviders: true })}
+              disabled={usageIsSaving}
+              className={`option-card option-card--compact ${usageSettings.showDisabledProviders ? "selected" : ""}`}
+            >
+              Show
+            </button>
+          </div>
         </div>
 
-        {usageIsSaving && <div className="mt-2 text-xs text-[var(--text-muted)]">Saving...</div>}
-        {usageError && <div className="mt-2 text-sm text-red-300">{usageError}</div>}
+        <div className="settings-row">
+          <span className="settings-row__label">Sort usage by</span>
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ["agents", "Agents order"],
+                ["quota-desc", "Most available"],
+                ["custom", "Custom order"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => {
+                  if (mode === "custom" && usageSettings.customOrder.length === 0) {
+                    void updateUsagePreferences({
+                      sortMode: mode,
+                      customOrder: codexbarProviders
+                        .filter((provider) => provider.enabled)
+                        .map((provider) => provider.id),
+                    });
+                    return;
+                  }
+                  void updateUsagePreferences({ sortMode: mode });
+                }}
+                disabled={usageIsSaving}
+                className={`option-card option-card--compact ${usageSettings.sortMode === mode ? "selected" : ""}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <span className="settings-row__label">Quota display</span>
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ["used", "Used"],
+                ["available", "Available"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => void updateUsagePreferences({ quotaDisplay: mode })}
+                disabled={usageIsSaving}
+                className={`option-card option-card--compact ${usageSettings.quotaDisplay === mode ? "selected" : ""}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <UsageProviderOrderList
+          providers={codexbarProviders}
+          showDisabledProviders={usageSettings.showDisabledProviders}
+          sortMode={usageSettings.sortMode}
+          disabled={codexbarSaving || usageIsSaving}
+          onReorder={(orderedIds) => {
+            if (usageSettings.sortMode === "custom") {
+              void reorderCustomUsageProviders(orderedIds);
+              return;
+            }
+            void reorderCodexbarProviders(orderedIds);
+          }}
+          onSetEnabled={(id, enabled) => void setCodexbarEnabled(id, enabled)}
+        />
+
+        <div className="flex flex-wrap gap-2 mt-3">
+          <button
+            type="button"
+            className="option-card option-card--compact"
+            onClick={() => void openCodexbarApp()}
+          >
+            Open CodexBar
+          </button>
+        </div>
+
+        {(usageIsSaving || codexbarSaving) && (
+          <div className="mt-2 text-xs text-[var(--text-muted)]">Saving...</div>
+        )}
+        {(usageError || codexbarError) && (
+          <div className="mt-2 text-sm text-red-300">{usageError ?? codexbarError}</div>
+        )}
 
         <p className="text-xs text-[var(--text-muted)] mt-4">
-          Settings are saved to ~/.shep/config.yml
+          Provider visibility and order: ~/.codexbar/config.json · Budget overlays: ~/.shep/config.yml
         </p>
       </section>
 

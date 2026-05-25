@@ -20,12 +20,15 @@ import type {
   ProviderUsageSnapshot,
   LocalUsageDetails,
   UsageSettings,
+  CodexBarCliStatus,
+  CodexBarProviderInfo,
   UsageOverview,
   UsageProjectAliasReviewItem,
   PortInfo,
   PiConfig,
   PiSettings,
   DiffFileStat,
+  AssistantProvidersSettings,
 } from "./types";
 
 // ── Workspace commands ──────────────────────────────────────────────
@@ -290,6 +293,36 @@ export function getUsageSettings(): Promise<UsageSettings> {
 
 export function saveUsageSettings(settings: UsageSettings): Promise<void> {
   return invoke("save_usage_settings", { settings });
+}
+
+export function getCodexbarCliStatus(): Promise<CodexBarCliStatus> {
+  return invoke("get_codexbar_cli_status");
+}
+
+export function getCodexbarProviders(): Promise<CodexBarProviderInfo[]> {
+  return invoke("get_codexbar_providers");
+}
+
+export function setCodexbarProviderEnabled(id: string, enabled: boolean): Promise<void> {
+  return invoke("set_codexbar_provider_enabled", { id, enabled });
+}
+
+export function reorderCodexbarProviders(orderedIds: string[]): Promise<void> {
+  return invoke("reorder_codexbar_providers", { orderedIds });
+}
+
+export function openCodexbarApp(): Promise<void> {
+  return invoke("open_codexbar_app");
+}
+
+export function getAssistantProvidersSettings(): Promise<AssistantProvidersSettings> {
+  return invoke("get_assistant_providers_settings");
+}
+
+export function saveAssistantProvidersSettings(
+  settings: AssistantProvidersSettings,
+): Promise<void> {
+  return invoke("save_assistant_providers_settings", { settings });
 }
 
 export function getAllUsageSnapshots(): Promise<ProviderUsageSnapshot[]> {

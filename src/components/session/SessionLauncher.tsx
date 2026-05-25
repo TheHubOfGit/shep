@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import type { CodingAssistant, SessionMode } from "../../lib/types";
-import { CODING_ASSISTANTS } from "../sidebar/constants";
 import { checkCommandExists, getModelsForProvider } from "../../lib/tauri";
 import { useRepoStore } from "../../stores/useRepoStore";
 import { usePiConfigStore } from "../../stores/usePiConfigStore";
-import { HandMetal, ChevronDown, Check, Info, X } from "lucide-react";
+import { useAssistantProvidersStore } from "../../stores/useAssistantProvidersStore";
+import { HandMetal, ChevronDown, Check, Info, X, SquareTerminal } from "lucide-react";
 import { assistantLogoSrc, getAssistantLogoClass } from "../../lib/assistantLogos";
 import { ASSISTANT_INSTALL_URLS } from "../sidebar/constants";
+import { mergeAssistantProviders } from "../../lib/assistantProvidersResolve";
 
 interface SessionLauncherProps {
   onStartSession: (
@@ -46,20 +47,30 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
   const [piKeyInputs, setPiKeyInputs] = useState({ provider: "", key: "" });
   const [piInfoOpen, setPiInfoOpen] = useState(false);
 
-  // Check which assistants are installed
+  const assistantProviderSettings = useAssistantProvidersStore((s) => s.settings);
+  const assistantList = useMemo(
+    () => mergeAssistantProviders(assistantProviderSettings),
+    [assistantProviderSettings],
+  );
+
+  useEffect(() => {
+    const ids = new Set(assistantList.map((a) => a.id));
+    setSelectedAssistant((prev) => (prev && !ids.has(prev.id) ? null : prev));
+  }, [assistantList]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
       const results: Record<string, boolean> = {};
       await Promise.all(
-        CODING_ASSISTANTS.map(async (a) => {
+        assistantList.map(async (a) => {
           results[a.id] = await checkCommandExists(a.command).catch(() => false);
         }),
       );
       if (!cancelled) setAvailable(results);
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [assistantList]);
 
   // Close install popover on outside click
   useEffect(() => {
@@ -108,7 +119,9 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
     return models.filter((m) => m.toLowerCase().includes(q));
   }, [availableModels, modelSearch, selectedAssistant, selectedPiProvider]);
 
-  const supportsModelSelection = (id: string) => id !== "pi" && id !== "opencode";
+  const assistantSupportsModelSelection = (assistant: CodingAssistant) =>
+    assistant.modelFlag != null && assistant.id !== "pi" && assistant.id !== "opencode";
+
   const supportsMode = (id: string) => id !== "pi" && id !== "opencode";
 
   const handleSelectAssistant = (assistant: CodingAssistant) => {
@@ -120,7 +133,7 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
     setModelPickerOpen(false);
     setAvailableModels([]);
     if (assistant.id === "pi" && !piHasLoaded) void loadPiConfig();
-    if (!supportsModelSelection(assistant.id)) {
+    if (!assistantSupportsModelSelection(assistant)) {
       setModelFetchStatus("idle");
       return;
     }
@@ -201,6 +214,11 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
 
   const supportsYolo = selectedAssistant?.yoloFlag != null;
 
+  const selectedDocsHref =
+    selectedAssistant == null
+      ? undefined
+      : ASSISTANT_INSTALL_URLS[selectedAssistant.id] ?? selectedAssistant.docsUrl ?? undefined;
+
   return (
     <div className="absolute inset-0 overflow-y-auto px-1 py-4">
       <h2 className="section-label !p-0 mb-6">Agents</h2>
@@ -209,14 +227,14 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
       <div className="mb-6">
         <label className="section-label !p-0 mb-3 block text-xs opacity-50">Agent</label>
         <div className="flex flex-wrap gap-2">
-          {CODING_ASSISTANTS.map((assistant) => {
+          {assistantList.map((assistant) => {
             const logoUrl = assistantLogoSrc[assistant.id];
             const isAvailable = available[assistant.id] !== false;
             const logoClassName = [getAssistantLogoClass(assistant.id), !isAvailable ? "logo-unavailable" : null]
               .filter(Boolean)
               .join(" ");
             const isSelected = selectedAssistant?.id === assistant.id;
-            const installUrl = ASSISTANT_INSTALL_URLS[assistant.id];
+            const installUrl = ASSISTANT_INSTALL_URLS[assistant.id] ?? assistant.docsUrl;
             const showPopover = installPopover === assistant.id;
             return (
               <div key={assistant.id} className="relative">
@@ -231,10 +249,14 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
                     }
                   }}
                 >
-                  {logoUrl && <img src={logoUrl} alt="" width={18} height={18} className={logoClassName || undefined} />}
+                  {logoUrl ? (
+                    <img src={logoUrl} alt="" width={18} height={18} className={logoClassName || undefined} />
+                  ) : (
+                    <SquareTerminal size={18} className={`shrink-0 opacity-65 ${logoClassName}`} aria-hidden />
+                  )}
                   <span>{assistant.name}</span>
                 </button>
-                {showPopover && installUrl && (
+                {showPopover && (
                   <div
                     className="absolute left-0 top-full mt-2 z-50 rounded-lg p-3"
                     onMouseDown={(e) => e.stopPropagation()}
@@ -250,12 +272,18 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
                     <p className="text-xs mb-2" style={{ color: "var(--text-muted)" }}>
                       <strong>{assistant.name}</strong> is not installed on this system.
                     </p>
-                    <code
-                      className="block text-xs mt-1 px-2 py-1 rounded select-all cursor-text"
-                      style={{ background: "rgba(255,255,255,0.06)", color: "rgb(122, 162, 247)" }}
-                    >
-                      {installUrl}
-                    </code>
+                    {installUrl ? (
+                      <code
+                        className="block text-xs mt-1 px-2 py-1 rounded select-all cursor-text"
+                        style={{ background: "rgba(255,255,255,0.06)", color: "rgb(122, 162, 247)" }}
+                      >
+                        {installUrl}
+                      </code>
+                    ) : (
+                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+                        Add a docs or install link in Settings → Agents, or install the CLI manually.
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -265,20 +293,20 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
       </div>
 
       {/* Description + docs link for selected assistant */}
-      {selectedAssistant && (selectedAssistant.description || selectedAssistant.docsUrl) && (
+      {selectedAssistant && (selectedAssistant.description || selectedDocsHref) && (
         <div className="mb-6 text-xs" style={{ color: "var(--text-muted)" }}>
           {selectedAssistant.description && (
             <p className="leading-relaxed">{selectedAssistant.description}</p>
           )}
-          {selectedAssistant.docsUrl && (
+          {selectedDocsHref && (
             <a
-              href={selectedAssistant.docsUrl}
+              href={selectedDocsHref}
               target="_blank"
               rel="noreferrer"
               className="mt-1 inline-block underline decoration-dotted"
               style={{ color: "rgb(122, 162, 247)" }}
             >
-              Docs →
+              Install / Docs →
             </a>
           )}
         </div>
@@ -411,7 +439,7 @@ export default function SessionLauncher({ onStartSession }: SessionLauncherProps
       )}
 
       {/* Model selector */}
-      {selectedAssistant && supportsModelSelection(selectedAssistant.id) && (
+      {selectedAssistant && assistantSupportsModelSelection(selectedAssistant) && (
         <div className="mb-6">
           <label className="section-label !p-0 mb-3 block text-xs opacity-50">Model</label>
           <div className="relative" ref={modelPickerRef}>

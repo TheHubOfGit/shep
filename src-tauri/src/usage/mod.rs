@@ -1,3 +1,4 @@
+pub mod codexbar;
 pub mod db;
 mod helpers;
 pub mod ingest;
@@ -5,25 +6,26 @@ mod providers;
 mod queries;
 pub mod types;
 
+pub use codexbar::{CodexBarCliStatus, CodexBarProviderInfo};
 pub use db::UsageDb;
-pub use types::{LocalUsageDetails, ProviderUsageSnapshot, UsageOverview, UsageProjectAliasReviewItem};
+pub use types::{
+    AccountUsageSnapshot, LocalUsageDetails, ProviderUsageSnapshot, UsageOverview,
+    UsageProjectAliasReviewItem,
+};
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use types::UsageWindowSnapshot;
 use helpers::now_epoch_seconds;
 
-/// Cooldown after a successful provider API call.
-const COOLDOWN_SUCCESS_SECS: u64 = 300; // 5 minutes
-
-/// Initial cooldown after a failed provider API call.
+const COOLDOWN_SUCCESS_SECS: u64 = 300;
 const COOLDOWN_ERROR_BASE_SECS: u64 = 30;
-
-/// Maximum cooldown after repeated failures (caps the exponential backoff).
-const COOLDOWN_ERROR_MAX_SECS: u64 = 300; // 5 minutes
+const COOLDOWN_ERROR_MAX_SECS: u64 = 300;
 
 struct ProviderState {
-    cache: Option<ProviderCacheData>,
+    accounts: Option<Vec<AccountUsageSnapshot>>,
     fetched_at: u64,
     consecutive_errors: u32,
     last_error: String,
@@ -33,7 +35,7 @@ struct ProviderState {
 impl ProviderState {
     const fn new() -> Self {
         Self {
-            cache: None,
+            accounts: None,
             fetched_at: 0,
             consecutive_errors: 0,
             last_error: String::new(),
@@ -45,7 +47,6 @@ impl ProviderState {
         if self.consecutive_errors == 0 {
             return COOLDOWN_SUCCESS_SECS;
         }
-        // Exponential backoff: 30s, 60s, 120s, 240s, capped at 300s
         let backoff = COOLDOWN_ERROR_BASE_SECS * (1u64 << (self.consecutive_errors - 1).min(4));
         backoff.min(COOLDOWN_ERROR_MAX_SECS)
     }
@@ -63,86 +64,53 @@ impl ProviderState {
 
     fn record_error(&mut self, now: u64, error: &str) {
         self.fetched_at = now;
-        // Only log if the error message changed or this is the first occurrence
         if self.last_error != error {
             self.last_error = error.to_string();
             self.last_error_logged = false;
-        }
-        if !self.last_error_logged {
-            self.last_error_logged = true;
-            // Will be logged by caller
         }
         self.consecutive_errors = self.consecutive_errors.saturating_add(1);
     }
 
     fn should_log_error(&self) -> bool {
-        // Log on first occurrence or when error message changes
-        // (last_error_logged is set to false when error changes)
         !self.last_error_logged
     }
 }
 
-enum ProviderCacheData {
-    Claude(Vec<UsageWindowSnapshot>, Vec<UsageWindowSnapshot>),
-    Codex(Vec<UsageWindowSnapshot>),
-    Gemini(Vec<UsageWindowSnapshot>),
-}
+static PROVIDER_CACHE: LazyLock<Mutex<HashMap<String, ProviderState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PROVIDER_REFRESH_RUNNING: AtomicBool = AtomicBool::new(false);
 
-struct ProviderCache {
-    claude: ProviderState,
-    codex: ProviderState,
-    gemini: ProviderState,
-}
-
-static PROVIDER_CACHE: Mutex<ProviderCache> = Mutex::new(ProviderCache {
-    claude: ProviderState::new(),
-    codex: ProviderState::new(),
-    gemini: ProviderState::new(),
-});
-
-/// Which providers are enabled (passed from frontend settings).
-pub struct EnabledProviders {
-    pub claude: bool,
-    pub codex: bool,
-    pub gemini: bool,
-}
-
-/// Fetch snapshots for all providers from whatever is currently in the DB.
-/// Does NOT trigger ingestion — that runs in the background.
-/// Provider API refresh happens in a background thread so this never blocks
-/// on network I/O.
-pub fn get_all_usage_snapshots(db: &UsageDb, enabled: &EnabledProviders) -> Vec<ProviderUsageSnapshot> {
-    spawn_provider_refresh(enabled);
+pub fn get_all_usage_snapshots(
+    db: &UsageDb,
+    enabled_provider_ids: &[String],
+) -> Vec<ProviderUsageSnapshot> {
+    spawn_provider_refresh(enabled_provider_ids);
 
     let conn = db.conn.lock().unwrap();
-    vec![
-        claude_snapshot(&conn),
-        codex_snapshot(&conn),
-        gemini_snapshot(&conn),
-        opencode_snapshot(&conn),
-        pi_snapshot(&conn),
-    ]
+    enabled_provider_ids
+        .iter()
+        .map(|provider| build_provider_snapshot(&conn, provider))
+        .collect()
 }
 
-/// Fetch snapshot for a single provider.
-pub fn get_usage_snapshot(db: &UsageDb, provider: &str, enabled: &EnabledProviders) -> Result<ProviderUsageSnapshot, String> {
-    spawn_provider_refresh(enabled);
-
-    let conn = db.conn.lock().unwrap();
-    match provider {
-        "codex" => Ok(codex_snapshot(&conn)),
-        "claude" => Ok(claude_snapshot(&conn)),
-        "gemini" => Ok(gemini_snapshot(&conn)),
-        "opencode" => Ok(opencode_snapshot(&conn)),
-        "pi" => Ok(pi_snapshot(&conn)),
-        other => Err(format!("Unsupported usage provider: {other}")),
+pub fn get_usage_snapshot(
+    db: &UsageDb,
+    provider: &str,
+    enabled_provider_ids: &[String],
+) -> Result<ProviderUsageSnapshot, String> {
+    if !enabled_provider_ids.iter().any(|id| id == provider) {
+        return Err(format!("Provider '{provider}' is not enabled"));
     }
+
+    spawn_provider_refresh(&[provider.to_string()]);
+    let conn = db.conn.lock().unwrap();
+    Ok(build_provider_snapshot(&conn, provider))
 }
 
-/// Fetch local details for a provider scoped to a time window (5h, 7d, 30d).
 pub fn get_windowed_details(db: &UsageDb, provider: &str, window: &str) -> Result<LocalUsageDetails, String> {
+    let local_id = codexbar::local_ingest_provider_id(provider).unwrap_or(provider);
     let conn = db.conn.lock().unwrap();
-    queries::windowed_details(&conn, provider, window)
+    queries::windowed_details(&conn, local_id, window)
         .ok_or_else(|| format!("No data for {provider}/{window}"))
 }
 
@@ -158,13 +126,11 @@ pub fn get_project_alias_review_queue(db: &UsageDb) -> Vec<UsageProjectAliasRevi
 }
 
 pub fn get_models_for_provider(db: &UsageDb, provider: &str) -> Vec<String> {
+    let local_id = codexbar::local_ingest_provider_id(provider).unwrap_or(provider);
     let conn = db.conn.lock().unwrap();
-    queries::models_for_provider(&conn, provider)
+    queries::models_for_provider(&conn, local_id)
 }
 
-/// Run background ingestion in a loop until fully caught up.
-/// Processes a small batch per cycle and releases the DB lock between cycles
-/// so UI queries (usage snapshots, etc.) aren't starved.
 pub fn run_background_ingest(db: &UsageDb) {
     loop {
         let done = {
@@ -174,324 +140,213 @@ pub fn run_background_ingest(db: &UsageDb) {
         if done {
             break;
         }
-        // Yield for long enough that any queued UI query can grab the lock
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 
-/// Whether a provider refresh is already in flight (prevents piling up threads).
-static PROVIDER_REFRESH_RUNNING: AtomicBool = AtomicBool::new(false);
-
-/// Spawn a background thread to refresh provider API data if cooldown has
-/// elapsed. Returns immediately — never blocks the calling thread on network I/O.
-fn spawn_provider_refresh(enabled: &EnabledProviders) {
+fn spawn_provider_refresh(enabled_provider_ids: &[String]) {
     let now = now_epoch_seconds();
-    let (refresh_claude, refresh_codex, refresh_gemini) = {
-        let cache = PROVIDER_CACHE.lock().unwrap();
-        (
-            enabled.claude && cache.claude.is_stale(now),
-            enabled.codex && cache.codex.is_stale(now),
-            enabled.gemini && cache.gemini.is_stale(now),
-        )
+    let stale: Vec<String> = {
+        let mut cache = PROVIDER_CACHE.lock().unwrap();
+        enabled_provider_ids
+            .iter()
+            .filter(|provider| {
+                let state = cache.entry((*provider).clone()).or_insert_with(ProviderState::new);
+                state.is_stale(now)
+            })
+            .cloned()
+            .collect()
     };
 
-    if !refresh_claude && !refresh_codex && !refresh_gemini {
+    if stale.is_empty() {
         return;
     }
 
-    // Only allow one refresh thread at a time
     if PROVIDER_REFRESH_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
 
-    let do_claude = refresh_claude;
-    let do_codex = refresh_codex;
-    let do_gemini = refresh_gemini;
     std::thread::spawn(move || {
-        refresh_provider_cache_sync(do_claude, do_codex, do_gemini);
+        refresh_provider_cache_sync(&stale);
         PROVIDER_REFRESH_RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
-/// Actual (blocking) provider refresh — only called from background thread.
-fn refresh_provider_cache_sync(do_claude: bool, do_codex: bool, do_gemini: bool) {
+fn should_sync_fetch_provider(
+    provider: &str,
+    accounts: &[AccountUsageSnapshot],
+    cache_stale: bool,
+) -> bool {
+    if accounts.is_empty() || cache_stale {
+        return true;
+    }
+
+    if provider == "codex" {
+        if let Some(expected) = codexbar::registered_codex_account_count() {
+            if accounts.len() < expected {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn sync_fetch_provider_accounts(provider: &str) -> Result<Vec<AccountUsageSnapshot>, String> {
+    codexbar::fetch_provider_accounts(provider)
+}
+
+fn apply_fresh_provider_accounts(
+    provider: &str,
+    accounts: Vec<AccountUsageSnapshot>,
+    error: &mut Option<String>,
+) {
+    if accounts.is_empty() {
+        *error = Some(format!("No CodexBar usage data for provider '{provider}'"));
+        return;
+    }
+
+    *error = None;
+    let now = now_epoch_seconds();
+    let mut cache = PROVIDER_CACHE.lock().unwrap();
+    let state = cache
+        .entry(provider.to_string())
+        .or_insert_with(ProviderState::new);
+    state.accounts = Some(accounts);
+    state.record_success(now);
+}
+
+pub fn refresh_provider_cache_sync(providers: &[String]) {
     let now = now_epoch_seconds();
 
-    if do_claude {
-        match providers::claude_provider_windows() {
-            Ok(data) => {
+    for provider in providers {
+        match codexbar::fetch_provider_accounts(provider) {
+            Ok(accounts) => {
                 let mut cache = PROVIDER_CACHE.lock().unwrap();
-                cache.claude.cache = Some(ProviderCacheData::Claude(data.0, data.1));
-                cache.claude.record_success(now);
+                let state = cache.entry(provider.clone()).or_insert_with(ProviderState::new);
+                state.accounts = Some(accounts);
+                state.record_success(now);
             }
             Err(e) => {
                 let mut cache = PROVIDER_CACHE.lock().unwrap();
-                let should_log = cache.claude.should_log_error() || cache.claude.last_error != e;
-                cache.claude.record_error(now, &e);
+                let state = cache.entry(provider.clone()).or_insert_with(ProviderState::new);
+                let should_log = state.should_log_error() || state.last_error != e;
+                state.record_error(now, &e);
                 if should_log {
-                    eprintln!("Claude provider API error (using cache): {e}");
-                }
-            }
-        }
-    }
-
-    if do_codex {
-        match providers::codex_provider_windows() {
-            Ok(data) => {
-                let mut cache = PROVIDER_CACHE.lock().unwrap();
-                cache.codex.cache = Some(ProviderCacheData::Codex(data));
-                cache.codex.record_success(now);
-            }
-            Err(e) => {
-                let mut cache = PROVIDER_CACHE.lock().unwrap();
-                let should_log = cache.codex.should_log_error() || cache.codex.last_error != e;
-                cache.codex.record_error(now, &e);
-                if should_log {
-                    eprintln!("Codex provider API error (using cache): {e}");
-                }
-            }
-        }
-    }
-
-    if do_gemini {
-        match providers::gemini_provider_windows() {
-            Ok(data) => {
-                let mut cache = PROVIDER_CACHE.lock().unwrap();
-                cache.gemini.cache = Some(ProviderCacheData::Gemini(data));
-                cache.gemini.record_success(now);
-            }
-            Err(e) => {
-                let mut cache = PROVIDER_CACHE.lock().unwrap();
-                let should_log = cache.gemini.should_log_error() || cache.gemini.last_error != e;
-                cache.gemini.record_error(now, &e);
-                if should_log {
-                    eprintln!("Gemini provider API error (using cache): {e}");
+                    state.last_error_logged = true;
+                    eprintln!("CodexBar provider error for {provider} (using cache): {e}");
                 }
             }
         }
     }
 }
 
-fn codex_snapshot(conn: &rusqlite::Connection) -> ProviderUsageSnapshot {
+fn build_provider_snapshot(conn: &rusqlite::Connection, provider: &str) -> ProviderUsageSnapshot {
     let fetched_at = helpers::now_iso_string();
-    let local = queries::local_details(conn, "codex");
-    let cache = PROVIDER_CACHE.lock().unwrap();
-    let cached_windows: Option<Vec<UsageWindowSnapshot>> = match &cache.codex.cache {
-        Some(ProviderCacheData::Codex(w)) => Some(w.clone()),
-        _ => None,
+    let local_id = codexbar::local_ingest_provider_id(provider);
+    let local = local_id.and_then(|id| queries::local_details(conn, id));
+    let now = now_epoch_seconds();
+
+    let (mut accounts, mut error, cache_stale) = {
+        let cache = PROVIDER_CACHE.lock().unwrap();
+        let state = cache.get(provider);
+        let cached_accounts = state.and_then(|s| s.accounts.clone()).unwrap_or_default();
+        let cache_error = state
+            .filter(|s| s.consecutive_errors > 0)
+            .map(|s| s.last_error.clone());
+        let cache_stale = state.map(|s| s.is_stale(now)).unwrap_or(true);
+        (cached_accounts, cache_error, cache_stale)
     };
-    drop(cache);
 
-    let mut summary_windows = Vec::new();
-    let has_provider = cached_windows.is_some();
-
-    if let Some(ref windows) = cached_windows {
-        summary_windows.extend(windows.clone());
+    if codexbar::is_available()
+        && should_sync_fetch_provider(provider, &accounts, cache_stale)
+    {
+        match sync_fetch_provider_accounts(provider) {
+            Ok(fresh) => {
+                apply_fresh_provider_accounts(provider, fresh.clone(), &mut error);
+                accounts = fresh;
+            }
+            Err(e) => {
+                if accounts.is_empty() {
+                    error = Some(e);
+                }
+            }
+        }
+    } else if accounts.is_empty() && error.is_none() {
+        error = Some("CodexBar CLI not found".to_string());
     }
 
-    if let Some(ref details) = local {
-        summary_windows.push(UsageWindowSnapshot {
-            provider: "codex".to_string(),
-            window_id: "codex-local-30d".to_string(),
-            window: "30d".to_string(),
-            label: "30d".to_string(),
-            scope: "reporting".to_string(),
-            limit: None,
-            used: None,
-            source_type: "local".to_string(),
-            confidence: "observed".to_string(),
-            cost_kind: "estimated".to_string(),
-            used_percent: None,
-            remaining_percent: None,
-            reset_at: None,
-            token_total: Some(details.tokens_30d),
-            pace_status: None,
-        });
-    }
+    let mut summary_windows = aggregate_summary_windows(&accounts);
+    append_local_windows(provider, &mut summary_windows, local.as_ref());
+
+    let extra_windows: Vec<UsageWindowSnapshot> = accounts
+        .iter()
+        .flat_map(|account| account.extra_windows.clone())
+        .collect();
+
+    let has_provider = accounts.iter().any(|account| !account.summary_windows.is_empty());
+    let status = if has_provider {
+        "ready".to_string()
+    } else if local.is_some() {
+        "partial".to_string()
+    } else {
+        "unavailable".to_string()
+    };
 
     ProviderUsageSnapshot {
-        provider: "codex".to_string(),
-        status: if has_provider { "ready".to_string() } else { "partial".to_string() },
+        provider: provider.to_string(),
+        status,
         fetched_at,
-        summary_windows,
-        extra_windows: Vec::new(),
-        local_details: local,
-        error: None,
-    }
-}
-
-fn claude_snapshot(conn: &rusqlite::Connection) -> ProviderUsageSnapshot {
-    let fetched_at = helpers::now_iso_string();
-    let local = queries::local_details(conn, "claude");
-    let cache = PROVIDER_CACHE.lock().unwrap();
-    let cached_data: Option<(Vec<UsageWindowSnapshot>, Vec<UsageWindowSnapshot>)> = match &cache.claude.cache {
-        Some(ProviderCacheData::Claude(p, e)) => Some((p.clone(), e.clone())),
-        _ => None,
-    };
-    drop(cache);
-
-    let mut summary_windows = Vec::new();
-    let mut extra_windows = Vec::new();
-    let has_provider = cached_data.is_some();
-
-    if let Some((ref primary, ref extra)) = cached_data {
-        summary_windows.extend(primary.clone());
-        extra_windows.extend(extra.clone());
-    }
-
-    if let Some(ref details) = local {
-        summary_windows.push(UsageWindowSnapshot {
-            provider: "claude".to_string(),
-            window_id: "claude-local-30d".to_string(),
-            window: "30d".to_string(),
-            label: "30d".to_string(),
-            scope: "reporting".to_string(),
-            limit: None,
-            used: None,
-            source_type: "local".to_string(),
-            confidence: "observed".to_string(),
-            cost_kind: "estimated".to_string(),
-            used_percent: None,
-            remaining_percent: None,
-            reset_at: None,
-            token_total: Some(details.tokens_30d),
-            pace_status: None,
-        });
-    }
-
-    ProviderUsageSnapshot {
-        provider: "claude".to_string(),
-        status: if has_provider { "ready".to_string() } else { "partial".to_string() },
-        fetched_at,
+        accounts,
         summary_windows,
         extra_windows,
         local_details: local,
-        error: None,
+        error,
     }
 }
 
-fn gemini_snapshot(conn: &rusqlite::Connection) -> ProviderUsageSnapshot {
-    let fetched_at = helpers::now_iso_string();
-    let local = queries::local_details(conn, "gemini");
-    let cache = PROVIDER_CACHE.lock().unwrap();
-    let cached_windows: Option<Vec<UsageWindowSnapshot>> = match &cache.gemini.cache {
-        Some(ProviderCacheData::Gemini(w)) => Some(w.clone()),
-        _ => None,
+fn aggregate_summary_windows(accounts: &[AccountUsageSnapshot]) -> Vec<UsageWindowSnapshot> {
+    if accounts.len() <= 1 {
+        return accounts
+            .first()
+            .map(|account| account.summary_windows.clone())
+            .unwrap_or_default();
+    }
+
+    accounts
+        .iter()
+        .flat_map(|account| account.summary_windows.clone())
+        .collect()
+}
+
+fn append_local_windows(
+    provider: &str,
+    summary_windows: &mut Vec<UsageWindowSnapshot>,
+    local: Option<&LocalUsageDetails>,
+) {
+    let Some(details) = local else {
+        return;
     };
-    drop(cache);
 
-    let mut summary_windows = Vec::new();
-    let has_provider = cached_windows.is_some();
-
-    if let Some(ref windows) = cached_windows {
-        summary_windows.extend(windows.clone());
-    }
-
-    if let Some(ref details) = local {
-        for (window, tokens) in [("5h", details.tokens_5h), ("7d", details.tokens_7d), ("30d", details.tokens_30d)] {
-            summary_windows.push(UsageWindowSnapshot {
-                provider: "gemini".to_string(),
-                window_id: format!("gemini-local-{window}"),
-                window: window.to_string(),
-                label: window.to_string(),
-                scope: "reporting".to_string(),
-                limit: None,
-                used: None,
-                source_type: "local".to_string(),
-                confidence: "observed".to_string(),
-                cost_kind: "estimated".to_string(),
-                used_percent: None,
-                remaining_percent: None,
-                reset_at: None,
-                token_total: Some(tokens),
-                pace_status: None,
-            });
-        }
-    }
-
-    ProviderUsageSnapshot {
-        provider: "gemini".to_string(),
-        status: if has_provider { "ready".to_string() } else if local.is_some() { "partial".to_string() } else { "unavailable".to_string() },
-        fetched_at,
-        summary_windows,
-        extra_windows: Vec::new(),
-        local_details: local,
-        error: None,
-    }
-}
-
-fn opencode_snapshot(conn: &rusqlite::Connection) -> ProviderUsageSnapshot {
-    let fetched_at = helpers::now_iso_string();
-    let local = queries::local_details(conn, "opencode");
-    let mut summary_windows = Vec::new();
-
-    if let Some(ref details) = local {
-        for (window, tokens) in [("5h", details.tokens_5h), ("7d", details.tokens_7d), ("30d", details.tokens_30d)] {
-            summary_windows.push(UsageWindowSnapshot {
-                provider: "opencode".to_string(),
-                window_id: format!("opencode-local-{window}"),
-                window: window.to_string(),
-                label: window.to_string(),
-                scope: "reporting".to_string(),
-                limit: None,
-                used: None,
-                source_type: "local".to_string(),
-                confidence: "observed".to_string(),
-                cost_kind: "mixed".to_string(),
-                used_percent: None,
-                remaining_percent: None,
-                reset_at: None,
-                token_total: Some(tokens),
-                pace_status: None,
-            });
-        }
-    }
-
-    ProviderUsageSnapshot {
-        provider: "opencode".to_string(),
-        status: if local.is_some() { "ready".to_string() } else { "unavailable".to_string() },
-        fetched_at,
-        summary_windows,
-        extra_windows: Vec::new(),
-        local_details: local,
-        error: None,
-    }
-}
-
-fn pi_snapshot(conn: &rusqlite::Connection) -> ProviderUsageSnapshot {
-    let fetched_at = helpers::now_iso_string();
-    let local = queries::local_details(conn, "pi");
-    let mut summary_windows = Vec::new();
-
-    if let Some(ref details) = local {
-        for (window, tokens) in [("5h", details.tokens_5h), ("7d", details.tokens_7d), ("30d", details.tokens_30d)] {
-            summary_windows.push(UsageWindowSnapshot {
-                provider: "pi".to_string(),
-                window_id: format!("pi-local-{window}"),
-                window: window.to_string(),
-                label: window.to_string(),
-                scope: "reporting".to_string(),
-                limit: None,
-                used: None,
-                source_type: "local".to_string(),
-                confidence: "observed".to_string(),
-                cost_kind: "mixed".to_string(),
-                used_percent: None,
-                remaining_percent: None,
-                reset_at: None,
-                token_total: Some(tokens),
-                pace_status: None,
-            });
-        }
-    }
-
-    ProviderUsageSnapshot {
-        provider: "pi".to_string(),
-        status: if local.is_some() { "ready".to_string() } else { "unavailable".to_string() },
-        fetched_at,
-        summary_windows,
-        extra_windows: Vec::new(),
-        local_details: local,
-        error: None,
-    }
+    summary_windows.push(UsageWindowSnapshot {
+        provider: provider.to_string(),
+        window_id: format!("{provider}-local-30d"),
+        window: "30d".to_string(),
+        label: "30d".to_string(),
+        scope: "reporting".to_string(),
+        limit: None,
+        used: None,
+        source_type: "local".to_string(),
+        confidence: "observed".to_string(),
+        cost_kind: if provider == "opencode" || provider == "pi" {
+            "mixed".to_string()
+        } else {
+            "estimated".to_string()
+        },
+        used_percent: None,
+        remaining_percent: None,
+        reset_at: None,
+        token_total: Some(details.tokens_30d),
+        pace_status: None,
+    });
 }

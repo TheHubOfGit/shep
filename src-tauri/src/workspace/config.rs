@@ -3,6 +3,31 @@ use std::collections::{HashMap, HashSet};
 
 // ── Global config (~/.shep/config.yml) ──────────────────────────────
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AssistantProvidersSettings {
+    #[serde(default, rename = "hiddenBuiltinIds")]
+    pub hidden_builtin_ids: Vec<String>,
+    #[serde(default)]
+    pub customs: Vec<CustomAssistantProvider>,
+    #[serde(default)]
+    pub order: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomAssistantProvider {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    #[serde(default, rename = "prependArgs")]
+    pub prepend_args: Vec<String>,
+    #[serde(default, rename = "yoloFlag")]
+    pub yolo_flag: Option<String>,
+    #[serde(default, rename = "modelFlag")]
+    pub model_flag: Option<String>,
+    #[serde(default, rename = "docsUrl", skip_serializing_if = "Option::is_none")]
+    pub docs_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
     #[serde(default = "default_version")]
@@ -21,6 +46,8 @@ pub struct GlobalConfig {
     pub terminal: TerminalSettings,
     #[serde(default)]
     pub usage: UsageSettings,
+    #[serde(default, rename = "assistantProviders")]
+    pub assistant_providers: AssistantProvidersSettings,
 }
 
 fn default_version() -> u32 {
@@ -38,6 +65,7 @@ impl Default for GlobalConfig {
             keybindings: KeybindingSettings::default(),
             terminal: TerminalSettings::default(),
             usage: UsageSettings::default(),
+            assistant_providers: AssistantProvidersSettings::default(),
         }
     }
 }
@@ -223,30 +251,188 @@ fn default_provider_custom_hidden() -> ProviderBudgetConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageProviderBudgetEntry {
+    pub id: String,
+    #[serde(default = "default_budget_mode_subscription", rename = "budgetMode")]
+    pub budget_mode: String,
+    #[serde(default, rename = "monthlyBudget")]
+    pub monthly_budget: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct UsageSettings {
-    #[serde(default = "default_provider_subscription")]
-    pub claude: ProviderBudgetConfig,
-    #[serde(default = "default_provider_subscription")]
-    pub codex: ProviderBudgetConfig,
-    #[serde(default = "default_provider_subscription")]
-    pub gemini: ProviderBudgetConfig,
-    #[serde(default = "default_provider_custom")]
-    pub opencode: ProviderBudgetConfig,
-    #[serde(default = "default_provider_custom_hidden")]
-    pub pi: ProviderBudgetConfig,
+    pub providers: Vec<UsageProviderBudgetEntry>,
+    #[serde(default = "default_show_disabled_providers", rename = "showDisabledProviders")]
+    pub show_disabled_providers: bool,
+    #[serde(default = "default_usage_sort_mode", rename = "sortMode")]
+    pub sort_mode: String,
+    #[serde(default, rename = "customOrder")]
+    pub custom_order: Vec<String>,
+    #[serde(default = "default_quota_display", rename = "quotaDisplay")]
+    pub quota_display: String,
+}
+
+fn default_show_disabled_providers() -> bool {
+    false
+}
+
+fn default_usage_sort_mode() -> String {
+    "agents".to_string()
+}
+
+fn default_quota_display() -> String {
+    "used".to_string()
+}
+
+impl<'de> Deserialize<'de> for UsageSettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_yaml::Value::deserialize(deserializer)?;
+        Ok(UsageSettings::from_value(value))
+    }
+}
+
+impl UsageSettings {
+    pub fn from_value(value: serde_yaml::Value) -> Self {
+        let mut settings = if let Some(providers) = value.get("providers").and_then(|v| {
+            serde_yaml::from_value::<Vec<UsageProviderBudgetEntry>>(v.clone()).ok()
+        }) {
+            UsageSettings {
+                providers,
+                ..UsageSettings::default()
+            }
+        } else if let Ok(legacy) = serde_yaml::from_value::<LegacyUsageSettings>(value.clone()) {
+            UsageSettings::from_legacy(legacy)
+        } else {
+            UsageSettings::default()
+        };
+
+        if let Some(show) = value.get("showDisabledProviders").and_then(|v| v.as_bool()) {
+            settings.show_disabled_providers = show;
+        }
+        if let Some(sort_mode) = value.get("sortMode").and_then(|v| v.as_str()) {
+            settings.sort_mode = sort_mode.to_string();
+        }
+        if let Some(order) = value.get("customOrder").and_then(|v| {
+            serde_yaml::from_value::<Vec<String>>(v.clone()).ok()
+        }) {
+            settings.custom_order = order;
+        }
+        if let Some(display) = value.get("quotaDisplay").and_then(|v| v.as_str()) {
+            settings.quota_display = display.to_string();
+        }
+
+        settings.normalize()
+    }
 }
 
 impl Default for UsageSettings {
     fn default() -> Self {
         UsageSettings {
-            claude: ProviderBudgetConfig::default_subscription(),
-            codex: ProviderBudgetConfig::default_subscription(),
-            gemini: ProviderBudgetConfig { show: false, ..ProviderBudgetConfig::default_subscription() },
-            opencode: ProviderBudgetConfig {
-                monthly_budget: Some(100.0),
-                ..ProviderBudgetConfig::default_custom()
-            },
-            pi: ProviderBudgetConfig::default_custom(),
+            providers: vec![
+                UsageProviderBudgetEntry {
+                    id: "claude".to_string(),
+                    budget_mode: "subscription".to_string(),
+                    monthly_budget: None,
+                },
+                UsageProviderBudgetEntry {
+                    id: "codex".to_string(),
+                    budget_mode: "subscription".to_string(),
+                    monthly_budget: None,
+                },
+                UsageProviderBudgetEntry {
+                    id: "gemini".to_string(),
+                    budget_mode: "subscription".to_string(),
+                    monthly_budget: None,
+                },
+                UsageProviderBudgetEntry {
+                    id: "opencode".to_string(),
+                    budget_mode: "custom".to_string(),
+                    monthly_budget: Some(100.0),
+                },
+                UsageProviderBudgetEntry {
+                    id: "pi".to_string(),
+                    budget_mode: "custom".to_string(),
+                    monthly_budget: None,
+                },
+            ],
+            show_disabled_providers: false,
+            sort_mode: "agents".to_string(),
+            custom_order: Vec::new(),
+            quota_display: "used".to_string(),
+        }
+    }
+}
+
+impl UsageSettings {
+    pub fn normalize(self) -> Self {
+        if !self.providers.is_empty() {
+            return self;
+        }
+        self
+    }
+
+    pub fn budget_for(&self, provider_id: &str) -> UsageProviderBudgetEntry {
+        self.providers
+            .iter()
+            .find(|entry| entry.id == provider_id)
+            .cloned()
+            .unwrap_or_else(|| UsageProviderBudgetEntry {
+                id: provider_id.to_string(),
+                budget_mode: "subscription".to_string(),
+                monthly_budget: None,
+            })
+    }
+
+    pub fn upsert_budget(&mut self, provider_id: &str, budget_mode: &str, monthly_budget: Option<f64>) {
+        if let Some(entry) = self.providers.iter_mut().find(|entry| entry.id == provider_id) {
+            entry.budget_mode = budget_mode.to_string();
+            entry.monthly_budget = monthly_budget;
+            return;
+        }
+        self.providers.push(UsageProviderBudgetEntry {
+            id: provider_id.to_string(),
+            budget_mode: budget_mode.to_string(),
+            monthly_budget,
+        });
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LegacyUsageSettings {
+    #[serde(default = "default_provider_subscription")]
+    claude: ProviderBudgetConfig,
+    #[serde(default = "default_provider_subscription")]
+    codex: ProviderBudgetConfig,
+    #[serde(default = "default_provider_subscription")]
+    gemini: ProviderBudgetConfig,
+    #[serde(default = "default_provider_custom")]
+    opencode: ProviderBudgetConfig,
+    #[serde(default = "default_provider_custom_hidden")]
+    pi: ProviderBudgetConfig,
+}
+
+impl UsageSettings {
+    pub fn from_legacy(legacy: LegacyUsageSettings) -> Self {
+        fn entry(id: &str, config: ProviderBudgetConfig) -> UsageProviderBudgetEntry {
+            UsageProviderBudgetEntry {
+                id: id.to_string(),
+                budget_mode: config.budget_mode,
+                monthly_budget: config.monthly_budget,
+            }
+        }
+
+        UsageSettings {
+            providers: vec![
+                entry("claude", legacy.claude),
+                entry("codex", legacy.codex),
+                entry("gemini", legacy.gemini),
+                entry("opencode", legacy.opencode),
+                entry("pi", legacy.pi),
+            ],
+            ..UsageSettings::default()
         }
     }
 }

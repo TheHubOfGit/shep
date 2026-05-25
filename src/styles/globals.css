@@ -458,6 +458,61 @@ select {
   color: var(--text-primary);
 }
 
+/* Agent order rows (settings) */
+.agent-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agent-order-row {
+  position: relative;
+  touch-action: none;
+}
+.agent-order-row__handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: grab;
+  flex-shrink: 0;
+}
+.agent-order-row__handle:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--overlay) 10%, transparent);
+  color: var(--text-secondary);
+}
+.agent-order-row__handle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.agent-order-row.dragging {
+  opacity: 0.45;
+}
+.agent-order-row.dragging .agent-order-row__handle {
+  cursor: grabbing;
+}
+.agent-order-row.drop-before::before,
+.agent-order-row.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--overlay) 40%, transparent);
+}
+.agent-order-row.drop-before::before {
+  top: -5px;
+}
+.agent-order-row.drop-after::after {
+  bottom: -5px;
+}
+
 /* Settings layout helpers */
 .settings-section {
   padding: 16px;

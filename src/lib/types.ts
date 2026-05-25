@@ -142,10 +142,31 @@ export interface CodingAssistant {
   id: string;
   name: string;
   command: string;
+  /** argv after the binary, before optional model / mode flags */
+  prependArgs?: string[];
   yoloFlag: string | null;
-  modelFlag: string;
+  /** null when the CLI has no stable --model style flag */
+  modelFlag: string | null;
   description?: string;
   docsUrl?: string;
+}
+
+/** user-defined launcher agent (saved under ~/.shep config assistantProviders.customs). */
+export interface CustomAssistantProvider {
+  id: string;
+  name: string;
+  command: string;
+  prependArgs?: string[];
+  yoloFlag: string | null;
+  modelFlag: string | null;
+  docsUrl?: string | null;
+}
+
+export interface AssistantProvidersSettings {
+  hiddenBuiltinIds: string[];
+  customs: CustomAssistantProvider[];
+  /** display order for built-in and custom agent ids */
+  order: string[];
 }
 
 export type AssistantConfig = CodingAssistant;
@@ -234,22 +255,44 @@ export interface PtyColorTheme {
 
 // ── Usage ──────────────────────────────────────────────────────────
 
-export type UsageProvider = "codex" | "claude" | "gemini" | "opencode" | "pi";
+export type UsageProvider = string;
 
 export type BudgetMode = "subscription" | "custom";
 
-export interface ProviderBudgetConfig {
-  show: boolean;
+export type UsageSortMode = "agents" | "quota-desc" | "custom";
+export type UsageQuotaDisplay = "used" | "available";
+
+export interface UsageProviderBudgetEntry {
+  id: string;
   budgetMode: BudgetMode;
   monthlyBudget: number | null;
 }
 
 export interface UsageSettings {
-  claude: ProviderBudgetConfig;
-  codex: ProviderBudgetConfig;
-  gemini: ProviderBudgetConfig;
-  opencode: ProviderBudgetConfig;
-  pi: ProviderBudgetConfig;
+  providers: UsageProviderBudgetEntry[];
+  showDisabledProviders: boolean;
+  sortMode: UsageSortMode;
+  customOrder: string[];
+  quotaDisplay: UsageQuotaDisplay;
+}
+
+export interface CodexBarProviderInfo {
+  id: string;
+  label: string;
+  enabled: boolean;
+}
+
+export interface CodexBarCliStatus {
+  available: boolean;
+  path: string | null;
+  version: string | null;
+}
+
+/** @deprecated legacy shape kept for migration helpers */
+export interface ProviderBudgetConfig {
+  show: boolean;
+  budgetMode: BudgetMode;
+  monthlyBudget: number | null;
 }
 export type UsageSourceType = "provider" | "local";
 export type UsageConfidence = "official" | "observed" | "estimated";
@@ -264,7 +307,7 @@ export interface UsageCost {
 }
 
 export interface UsageWindowSnapshot {
-  provider: UsageProvider;
+  provider: string;
   windowId: string;
   window: string;
   label: string;
@@ -403,10 +446,19 @@ export interface LocalUsageDetails {
   topProjects: UsageProject[];
 }
 
+export interface AccountUsageSnapshot {
+  accountId: string;
+  accountEmail: string | null;
+  summaryWindows: UsageWindowSnapshot[];
+  extraWindows: UsageWindowSnapshot[];
+  source: string | null;
+}
+
 export interface ProviderUsageSnapshot {
-  provider: UsageProvider;
+  provider: string;
   status: string;
   fetchedAt: string;
+  accounts: AccountUsageSnapshot[];
   summaryWindows: UsageWindowSnapshot[];
   extraWindows: UsageWindowSnapshot[];
   localDetails: LocalUsageDetails | null;

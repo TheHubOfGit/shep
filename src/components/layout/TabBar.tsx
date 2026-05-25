@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useTerminalStore } from "../../stores/useTerminalStore";
 import { useUIStore } from "../../stores/useUIStore";
 import { useShallow } from "zustand/shallow";
-import { GitBranch } from "lucide-react";
+import { GitBranch, SquareTerminal } from "lucide-react";
 import { assistantLogoSrc, getAssistantLogoClass } from "../../lib/assistantLogos";
 import { handleActionKey } from "../../lib/a11y";
 import { useGitStore } from "../../stores/useGitStore";
@@ -89,6 +89,7 @@ function TabIcon({ tab }: { tab: UnifiedTab }) {
     if (logoUrl) {
       return <img src={logoUrl} alt="" width={12} height={12} className={getAssistantLogoClass(tab.assistantId)} />;
     }
+    return <SquareTerminal size={12} className="opacity-70" aria-hidden />;
   }
   const meta = tabKindMeta[tab.kind];
   return meta ? <>{meta.icon(12)}</> : null;

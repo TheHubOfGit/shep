@@ -1,7 +1,7 @@
 import type { ProviderUsageSnapshot, UsageProvider, UsageWindowSnapshot } from "../../lib/types";
+import { getUsageProviderLabel } from "../../lib/usageProviderLogos";
 
 const WINDOW_PRIORITY = ["5h", "7d", "30d"];
-export const ALL_USAGE_PROVIDERS: UsageProvider[] = ["claude", "codex", "gemini", "opencode", "pi"];
 export const TONE_COLORS: Record<string, string> = {
   low: "color-mix(in srgb, var(--status-added) var(--color-opacity-utilization), transparent)",
   medium: "color-mix(in srgb, var(--status-attention) var(--color-opacity-utilization), transparent)",
@@ -27,19 +27,8 @@ export function getPrimaryWindow(snapshot: ProviderUsageSnapshot | null): UsageW
   return snapshot.summaryWindows[0] ?? null;
 }
 
-export function getProviderLabel(provider: UsageProvider): string {
-  switch (provider) {
-    case "codex":
-      return "Codex";
-    case "claude":
-      return "Claude";
-    case "gemini":
-      return "Gemini";
-    case "opencode":
-      return "opencode";
-    case "pi":
-      return "pi";
-  }
+export function getProviderLabel(provider: UsageProvider, fallbackLabel?: string): string {
+  return getUsageProviderLabel(provider, fallbackLabel);
 }
 
 export function formatPercent(value: number | null): string {
@@ -92,8 +81,6 @@ export function usageTone(window: UsageWindowSnapshot | null): "low" | "medium" 
   return "low";
 }
 
-// ── Pace helpers ─────────────────────────────────────────
-
 const WINDOW_DURATIONS_MS: Record<string, number> = {
   "5h": 5 * 60 * 60 * 1000,
   "7d": 7 * 24 * 60 * 60 * 1000,
@@ -101,10 +88,6 @@ const WINDOW_DURATIONS_MS: Record<string, number> = {
 
 export type PaceStatus = "under" | "on" | "over";
 
-/**
- * Compare usage % against elapsed % of the window to determine pace.
- * Returns null if we can't compute (no reset time, no percent, or unknown window).
- */
 export function computePace(w: UsageWindowSnapshot | null): { status: PaceStatus; elapsedPct: number } | null {
   if (!w || w.usedPercent == null || !w.resetAt) return null;
   const durationMs = WINDOW_DURATIONS_MS[w.window];
@@ -120,7 +103,6 @@ export function computePace(w: UsageWindowSnapshot | null): { status: PaceStatus
   const elapsedPct = Math.min(Math.max((elapsed / durationMs) * 100, 0), 100);
 
   const used = w.usedPercent;
-  // Give a 10% buffer around the elapsed line for "on pace"
   if (used <= elapsedPct * 0.8) return { status: "under", elapsedPct };
   if (used >= elapsedPct * 1.2) return { status: "over", elapsedPct };
   return { status: "on", elapsedPct };
@@ -128,9 +110,12 @@ export function computePace(w: UsageWindowSnapshot | null): { status: PaceStatus
 
 export function paceLabel(status: PaceStatus): string {
   switch (status) {
-    case "under": return "under pace";
-    case "on": return "on pace";
-    case "over": return "over pace";
+    case "under":
+      return "under pace";
+    case "on":
+      return "on pace";
+    case "over":
+      return "over pace";
   }
 }
 
@@ -181,9 +166,7 @@ export function syntheticBudgetWindow(
   const month = currentMonthRange(now);
   const budgetRange = window === "5h" ? currentFiveHourBlock(now) : currentSevenDayBlock(now);
   const monthDurationMs = month.end.getTime() - month.start.getTime();
-  const rangeDurationMs = window === "5h"
-    ? 5 * 60 * 60 * 1000
-    : 7 * 24 * 60 * 60 * 1000;
+  const rangeDurationMs = window === "5h" ? 5 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
 
   if (monthDurationMs <= 0 || rangeDurationMs <= 0) return null;
 
@@ -207,4 +190,19 @@ export function syntheticBudgetWindow(
     tokenTotal: null,
     paceStatus: null,
   };
+}
+
+export function iterUsageAccounts(snapshot: ProviderUsageSnapshot | null) {
+  if (!snapshot) return [];
+  if (snapshot.accounts.length > 0) return snapshot.accounts;
+  if (snapshot.summaryWindows.length === 0 && !snapshot.localDetails) return [];
+  return [
+    {
+      accountId: "default",
+      accountEmail: null,
+      summaryWindows: snapshot.summaryWindows,
+      extraWindows: snapshot.extraWindows,
+      source: null,
+    },
+  ];
 }

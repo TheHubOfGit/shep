@@ -8,7 +8,7 @@ import { useCommandStore } from "../stores/useCommandStore";
 import { useTerminalStore, nextTabId } from "../stores/useTerminalStore";
 import { useRepoStore } from "../stores/useRepoStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
-import { CODING_ASSISTANTS } from "../components/sidebar/constants";
+import { useAssistantProvidersStore } from "../stores/useAssistantProvidersStore";
 import type { Terminal } from "@xterm/xterm";
 import { getErrorMessage } from "../lib/errors";
 
@@ -360,11 +360,11 @@ export function usePty() {
       model?: string,
     ) => {
       if (!activeRepoPath) return;
-      const assistant = CODING_ASSISTANTS.find((a) => a.id === assistantId);
+      const assistant = useAssistantProvidersStore.getState().getResolvedAssistants().find((a) => a.id === assistantId);
       if (!assistant) return;
 
-      const commandArgs: string[] = [];
-      if (model) {
+      const commandArgs: string[] = [...(assistant.prependArgs ?? [])];
+      if (model && assistant.modelFlag) {
         commandArgs.push(assistant.modelFlag, model);
       }
       if (mode === "yolo" && assistant.yoloFlag) {

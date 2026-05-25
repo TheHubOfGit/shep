@@ -14,12 +14,14 @@ use crate::git::{ChangedFile, CreatedWorktree, DiffFileStat, GitStatus, Worktree
 use crate::pty::manager::PtyManager;
 use crate::pty::session::{PtyColorTheme, PtyOutput};
 use crate::usage::{
-    LocalUsageDetails, ProviderUsageSnapshot, UsageDb, UsageOverview, UsageProjectAliasReviewItem,
+    codexbar, CodexBarCliStatus, CodexBarProviderInfo, LocalUsageDetails, ProviderUsageSnapshot,
+    UsageDb, UsageOverview, UsageProjectAliasReviewItem,
 };
 use crate::watcher::GitWatcher;
 use crate::workspace::config::{
-    normalize_terminal_settings, EditorSettings, GroupEntry, KeybindingSettings, ProjectSettings,
-    RegisteredRepo, RepoInfo, TerminalSettings, UsageSettings, WorkspaceConfig,
+    normalize_terminal_settings, AssistantProvidersSettings, EditorSettings, GroupEntry,
+    KeybindingSettings, ProjectSettings, RegisteredRepo, RepoInfo, TerminalSettings,
+    UsageSettings, WorkspaceConfig,
 };
 use crate::workspace::manager::WorkspaceManager;
 
@@ -124,6 +126,21 @@ pub fn save_terminal_settings(
 ) -> Result<(), String> {
     normalize_terminal_settings(&mut settings);
     workspace.save_terminal_settings(&settings)
+}
+
+#[tauri::command]
+pub fn get_assistant_providers_settings(
+    workspace: State<'_, WorkspaceManager>,
+) -> Result<AssistantProvidersSettings, String> {
+    workspace.load_assistant_providers_settings()
+}
+
+#[tauri::command]
+pub fn save_assistant_providers_settings(
+    settings: AssistantProvidersSettings,
+    workspace: State<'_, WorkspaceManager>,
+) -> Result<(), String> {
+    workspace.save_assistant_providers_settings(&settings)
 }
 
 #[tauri::command]
@@ -464,32 +481,52 @@ pub fn check_command_exists(command: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn enabled_provider_ids() -> Vec<String> {
+    codexbar::enabled_provider_ids()
+}
+
+#[tauri::command]
+pub fn open_codexbar_app() -> Result<(), String> {
+    Command::new("open")
+        .args(["-a", "CodexBar"])
+        .spawn()
+        .map_err(|e| format!("Failed to open CodexBar: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_codexbar_cli_status() -> CodexBarCliStatus {
+    codexbar::cli_status()
+}
+
+#[tauri::command]
+pub fn get_codexbar_providers() -> Result<Vec<CodexBarProviderInfo>, String> {
+    codexbar::load_providers()
+}
+
+#[tauri::command]
+pub fn set_codexbar_provider_enabled(id: String, enabled: bool) -> Result<(), String> {
+    codexbar::set_provider_enabled(&id, enabled)
+}
+
+#[tauri::command]
+pub fn reorder_codexbar_providers(ordered_ids: Vec<String>) -> Result<(), String> {
+    codexbar::reorder_providers(&ordered_ids)
+}
+
 #[tauri::command]
 pub async fn get_all_usage_snapshots(
     db: State<'_, UsageDb>,
-    workspace: State<'_, WorkspaceManager>,
 ) -> Result<Vec<ProviderUsageSnapshot>, String> {
-    let enabled = enabled_providers(&workspace);
-    Ok(crate::usage::get_all_usage_snapshots(&db, &enabled))
+    Ok(crate::usage::get_all_usage_snapshots(&db, &enabled_provider_ids()))
 }
 
 #[tauri::command]
 pub async fn get_usage_snapshot(
     db: State<'_, UsageDb>,
-    workspace: State<'_, WorkspaceManager>,
     provider: String,
 ) -> Result<ProviderUsageSnapshot, String> {
-    let enabled = enabled_providers(&workspace);
-    crate::usage::get_usage_snapshot(&db, &provider, &enabled)
-}
-
-fn enabled_providers(workspace: &State<'_, WorkspaceManager>) -> crate::usage::EnabledProviders {
-    let settings = workspace.load_usage_settings().unwrap_or_default();
-    crate::usage::EnabledProviders {
-        claude: settings.claude.show,
-        codex: settings.codex.show,
-        gemini: settings.gemini.show,
-    }
+    crate::usage::get_usage_snapshot(&db, &provider, &enabled_provider_ids())
 }
 
 #[tauri::command]
@@ -532,6 +569,15 @@ pub async fn get_models_for_provider(
     match provider.as_str() {
         "pi" => Ok(sort_cli_models(&db, query_cli_models("pi", &["--list-models"], parse_pi_models))),
         "opencode" => Ok(sort_cli_models(&db, query_cli_models("opencode", &["models"], parse_opencode_models))),
+        "cursor" => Ok(sort_cli_models(&db, query_cli_models("agent", &["models"], parse_cursor_models))),
+        "kiro-cli" => Ok(sort_cli_models(
+            &db,
+            query_cli_models(
+                "kiro-cli",
+                &["chat", "--list-models", "-f", "plain"],
+                parse_plain_model_grid,
+            ),
+        )),
         _ => Ok(crate::usage::get_models_for_provider(&db, &provider)),
     }
 }
@@ -631,11 +677,54 @@ fn parse_opencode_models(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Parse `kiro-cli chat --list-models -f plain` and similar grids: "* id  ..."
+fn parse_plain_model_grid(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() {
+                return None;
+            }
+            if line.starts_with("Available models") {
+                return None;
+            }
+            let line = line.strip_prefix('*').unwrap_or(line).trim_start();
+            let id = line.split_whitespace().next()?;
+            if !id
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                return None;
+            }
+            Some(id.to_string())
+        })
+        .collect()
+}
+
+/// Parse `agent models` lines like "gpt-5.2 - GPT-5.2"
+fn parse_cursor_models(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.eq_ignore_ascii_case("available models") {
+                return None;
+            }
+            line.split(" - ").next()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(ToString::to_string)
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn refresh_usage_data(db: State<'_, UsageDb>, app: tauri::AppHandle) {
     let db = db.inner().clone();
+    let providers = enabled_provider_ids();
     std::thread::spawn(move || {
         crate::usage::run_background_ingest(&db);
+        crate::usage::refresh_provider_cache_sync(&providers);
         let _ = app.emit("usage-ingest-complete", ());
     });
 }

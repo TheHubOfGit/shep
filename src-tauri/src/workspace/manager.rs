@@ -1,6 +1,6 @@
 use super::config::{
-    EditorSettings, GroupEntry, KeybindingSettings, ProjectSettings, RegisteredRepo, RepoInfo,
-    TerminalSettings, UsageSettings, WorkspaceConfig,
+    AssistantProvidersSettings, EditorSettings, GroupEntry, KeybindingSettings, ProjectSettings,
+    RegisteredRepo, RepoInfo, TerminalSettings, UsageSettings, WorkspaceConfig,
 };
 use super::loader;
 
@@ -81,6 +81,17 @@ impl WorkspaceManager {
 
     pub fn save_usage_settings(&self, settings: &UsageSettings) -> Result<(), String> {
         loader::save_usage_settings(settings)
+    }
+
+    pub fn load_assistant_providers_settings(&self) -> Result<AssistantProvidersSettings, String> {
+        loader::load_assistant_providers_settings()
+    }
+
+    pub fn save_assistant_providers_settings(
+        &self,
+        settings: &AssistantProvidersSettings,
+    ) -> Result<(), String> {
+        loader::save_assistant_providers_settings(settings)
     }
 
     pub fn list_groups(&self) -> Result<Vec<GroupEntry>, String> {

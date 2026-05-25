@@ -2,6 +2,21 @@
 
 **A native terminal workspace for developers running projects, agents, and background tasks side by side.**
 
+## Personal fork
+
+This repository is **[TheHubOfGit/shep](https://github.com/TheHubOfGit/shep)**, a personal fork of [stumptowndoug/shep](https://github.com/stumptowndoug/shep).
+
+**Fork additions:**
+
+- CodexBar integration for usage providers, multi-account Codex quotas, and synced provider settings
+- Configurable built-in agents (show/hide, reorder) plus custom CLI agents
+- Usage display controls: sort by agents order / most available / custom, quota used vs available
+- Antigravity, Kiro, and Crof provider branding
+
+Build from source below. For the upstream project and official releases, see [stumptowndoug/shep](https://github.com/stumptowndoug/shep).
+
+---
+
 Shep gives each repo a dedicated workspace for terminals, AI coding agents, commands, and git-aware workflows. Instead of managing a pile of Terminal tabs, iTerm windows, and half-remembered shell commands, you open one app and work from a single place.
 
 <p align="center">
@@ -19,7 +34,7 @@ Shep gives each repo a dedicated workspace for terminals, AI coding agents, comm
 ## What It Does
 
 - **Project workspaces** for repos, tasks, agents, and terminal tabs
-- **Assistant launcher** for Codex CLI, Claude Code, and Gemini CLI
+- **Assistant launcher** for Codex CLI, Claude Code, Gemini CLI, Cursor Agent, Antigravity (`agy`), Kiro CLI, and more
 - **Git-aware project views** including discovered worktrees
 - **Autostart tasks** for dev servers, watchers, and recurring commands
 - **Status indicators** so crashed or noisy sessions are easy to spot
@@ -29,15 +44,9 @@ Shep gives each repo a dedicated workspace for terminals, AI coding agents, comm
 
 ## Download
 
-Download the latest `.dmg` from [GitHub Releases](https://github.com/stumptowndoug/shep/releases).
+Official upstream builds: [stumptowndoug/shep releases](https://github.com/stumptowndoug/shep/releases).
 
-After downloading:
-
-1. Open the `.dmg`
-2. Drag `Shep.app` into `Applications`
-3. Launch Shep
-
-Note: the current release flow is aimed at small-group testing. If the app is unsigned or not notarized, macOS may show an extra security prompt on first launch.
+This fork does not publish prebuilt releases yet. Build locally (see [Build From Source](#build-from-source)) or watch [TheHubOfGit/shep releases](https://github.com/TheHubOfGit/shep/releases) if they are added later.
 
 ## Requirements
 
@@ -108,6 +117,13 @@ Supported today:
 - Codex CLI
 - Claude Code
 - Gemini CLI
+- Antigravity (`agy` CLI)
+- Cursor Agent (`agent` CLI)
+- Open Code (`opencode`)
+- pi
+- Kiro (`kiro-cli chat`)
+
+To add another shipped preset, extend `CODING_ASSISTANTS` and `assistantLogoSrc` in the frontend (`src/components/sidebar/constants.ts`, `src/lib/assistantLogos.ts`). Use optional `prependArgs` when the binary needs a subcommand before flags (for example `kiro-cli` → `["chat"]`). If the CLI exposes a stable “list models” command, hook it up in `get_models_for_provider` in `src-tauri/src/commands.rs` (see the Cursor, Kiro, and Open Code branches).
 
 ## Build From Source
 
@@ -181,7 +197,11 @@ src-tauri/src/workspace/
 
 ## Reporting Issues
 
-For tester reports, include:
+For this fork, open issues at [TheHubOfGit/shep/issues](https://github.com/TheHubOfGit/shep/issues).
+
+For upstream Shep, use [stumptowndoug/shep/issues](https://github.com/stumptowndoug/shep/issues).
+
+Include:
 
 - Shep version
 - macOS version
@@ -191,8 +211,16 @@ For tester reports, include:
 
 ## Releases
 
-Release steps are documented in [docs/RELEASING.md](docs/RELEASING.md).
+Release steps are documented in [docs/RELEASING.md](docs/RELEASING.md). This fork does not use the upstream auto-updater endpoint.
+
+## Syncing with upstream
+
+```bash
+git fetch upstream
+git merge upstream/main
+git push origin main
+```
 
 ## License
 
-MIT
+MIT — see upstream [stumptowndoug/shep](https://github.com/stumptowndoug/shep).

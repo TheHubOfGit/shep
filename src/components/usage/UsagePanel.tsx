@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCcw } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { getUsageOverview, refreshUsageData } from "../../lib/tauri";
@@ -6,27 +6,24 @@ import type {
   UsageCost,
   UsageBreakdownItem,
   UsageOverview,
-  UsageProvider,
   UsageTrendBucket,
-  UsageSettings,
   ProviderUsageSnapshot,
 } from "../../lib/types";
-import { assistantLogoSrc, getAssistantLogoClass } from "../../lib/assistantLogos";
+import { usageProviderLogoClass, usageProviderLogoSrc } from "../../lib/usageProviderLogos";
+import { buildSortedUtilizationItems, itemDisplayPct, itemTonePct } from "../../lib/usageSort";
+import { useAssistantProvidersStore } from "../../stores/useAssistantProvidersStore";
 import { useUsageStore, type TimeWindow } from "../../stores/useUsageStore";
 import { useUsageSettingsStore } from "../../stores/useUsageSettingsStore";
+import { useCodexbarProvidersStore } from "../../stores/useCodexbarProvidersStore";
 import {
-  ALL_USAGE_PROVIDERS,
   TONE_COLORS,
   TONE_TRACK,
   barTone,
   formatCost,
   formatPercent,
-  formatReset,
   formatTokenCount,
   getProviderLabel,
-  computePace,
   paceLabel,
-  type PaceStatus,
 } from "./usageHelpers";
 
 const TIME_WINDOWS: { key: TimeWindow; label: string }[] = [
@@ -479,78 +476,42 @@ const PACE_LABEL_COLORS: Record<string, string> = {
 
 function UtilizationSection({
   snapshots,
-  settings,
   window,
 }: {
   snapshots: Record<string, ProviderUsageSnapshot>;
-  settings: UsageSettings;
   window: TimeWindow;
 }) {
+  const getProviderBudget = useUsageSettingsStore((s) => s.getProviderBudget);
+  const usageSettings = useUsageSettingsStore((s) => s.settings);
+  const codexbarProviders = useCodexbarProvidersStore((s) => s.providers);
+  const assistantProviders = useAssistantProvidersStore((s) => s.settings);
+  const enabledProviderIds = useMemo(
+    () => codexbarProviders.filter((provider) => provider.enabled).map((provider) => provider.id),
+    [codexbarProviders],
+  );
+
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-  const elapsedMonthPct = Math.min(Math.max(((now.getTime() - monthStart.getTime()) / (nextMonth.getTime() - monthStart.getTime())) * 100, 0), 100);
+  const elapsedMonthPct = Math.min(
+    Math.max(((now.getTime() - monthStart.getTime()) / (nextMonth.getTime() - monthStart.getTime())) * 100, 0),
+    100,
+  );
 
-  // 1. Collect and standardize all items
-  const items: Array<{
-    id: string;
-    provider: UsageProvider;
-    label: string;
-    pct: number;
-    sublabel: string;
-    pace: { status: PaceStatus; elapsedPct: number } | null;
-    meta?: string;
-  }> = [];
+  const sortedItems = buildSortedUtilizationItems(
+    snapshots,
+    enabledProviderIds,
+    getProviderBudget,
+    window,
+    usageSettings.sortMode,
+    usageSettings.customOrder,
+    usageSettings.quotaDisplay,
+    assistantProviders,
+    codexbarProviders,
+    elapsedMonthPct,
+  );
 
-  // Add Budgets
-  ALL_USAGE_PROVIDERS.forEach((p) => {
-    const config = settings[p];
-    const snap = snapshots[p];
-    if (!config.show || config.budgetMode !== "custom" || config.monthlyBudget == null || config.monthlyBudget <= 0 || !snap?.localDetails?.costMonth) return;
-
-    const budget = config.monthlyBudget;
-    const currentMonthCost = snap.localDetails.costMonth;
-    const usedPct = (currentMonthCost / budget) * 100;
-    const delta = usedPct - elapsedMonthPct;
-    const paceStatus: PaceStatus = delta <= -10 ? "under" : delta >= 10 ? "over" : "on";
-
-    items.push({
-      id: `budget-${p}`,
-      provider: p,
-      label: "Monthly Budget",
-      pct: usedPct,
-      sublabel: `${presentCost(currentMonthCost)} spent of ${presentCost(budget)}`,
-      pace: { status: paceStatus, elapsedPct: elapsedMonthPct },
-    });
-  });
-
-  // Add Subscription Windows
-  if (window === "5h" || window === "7d") {
-    ALL_USAGE_PROVIDERS.forEach((provider) => {
-      const snap = snapshots[provider];
-      if (!snap) return;
-      snap.summaryWindows
-        .filter((sw) => sw.usedPercent != null && sw.sourceType === "provider")
-        .filter((sw) => sw.window === window || sw.window.startsWith("24h_"))
-        .forEach((w) => {
-          const pace = computePace(w);
-          items.push({
-            id: w.windowId,
-            provider,
-            label: w.window.startsWith("24h_") ? w.label : `${w.label} limit`,
-            pct: w.usedPercent!,
-            sublabel: w.remainingPercent != null ? `${formatPercent(w.remainingPercent)} remaining` : "",
-            pace,
-            meta: w.resetAt ? `resets in ${formatReset(w.resetAt)}` : undefined,
-          });
-        });
-    });
-  }
-
-  if (items.length === 0) return null;
-
-  // 2. Sort by utilization percentage descending
-  const sortedItems = [...items].sort((a, b) => b.pct - a.pct);
+  if (sortedItems.length === 0) return null;
 
   return (
     <div className="usage-limits">
@@ -558,24 +519,31 @@ function UtilizationSection({
         <h3 className="section-label !p-0">Utilization</h3>
       </div>
       {sortedItems.map((item) => {
-        const tone = barTone(item.pace, item.pct);
-        const logoSrc = assistantLogoSrc[item.provider];
+        const displayPct = itemDisplayPct(item, usageSettings.quotaDisplay);
+        const tone = barTone(item.pace, itemTonePct(item, usageSettings.quotaDisplay));
+        const logoSrc = usageProviderLogoSrc(item.provider);
 
         return (
           <div key={item.id} className="usage-limit">
             <div className="usage-limit__header">
               <span className="usage-limit__provider">
-                {logoSrc && <img src={logoSrc} alt="" className={`usage-list__icon ${getAssistantLogoClass(item.provider) ?? ""}`} />}
+                {logoSrc && (
+                  <img
+                    src={logoSrc}
+                    alt=""
+                    className={`usage-list__icon ${usageProviderLogoClass(item.provider) ?? ""}`}
+                  />
+                )}
                 {getProviderLabel(item.provider)} · {item.label}
               </span>
-              <span className="usage-limit__pct">{formatPercent(item.pct)}</span>
+              <span className="usage-limit__pct">{formatPercent(displayPct)}</span>
             </div>
             <div className="usage-limit__bar">
               <div className="usage-limit__bar-track" style={{ background: TONE_TRACK[tone] }} />
               <div
                 className="usage-limit__bar-fill"
                 style={{
-                  width: `${Math.min(item.pct, 100)}%`,
+                  width: `${Math.min(displayPct, 100)}%`,
                   background: TONE_COLORS[tone],
                 }}
               />
@@ -600,7 +568,6 @@ function UtilizationSection({
   );
 }
 function OverviewPanel({ overview, snapshots }: { overview: UsageOverview; snapshots: Record<string, ProviderUsageSnapshot> }) {
-  const usageSettings = useUsageSettingsStore((s) => s.settings);
   const chart = overview.window === "30d" || overview.window === "365d"
     ? <ActivityHeatmap trend={overview.trend} window={overview.window as TimeWindow} />
     : <ActivityBarChart trend={overview.trend} window={overview.window as TimeWindow} />;
@@ -638,12 +605,18 @@ function OverviewPanel({ overview, snapshots }: { overview: UsageOverview; snaps
         <div className="usage-list">
           <UsageListHeader title="Provider" withSparklines />
           {sortedProviders.map((provider) => {
-            const logoSrc = assistantLogoSrc[provider.provider];
+            const logoSrc = usageProviderLogoSrc(provider.provider);
             return (
               <div key={provider.provider} className="usage-list__row">
                 <div className="usage-list__info">
                   <span className="usage-list__label usage-list__label--provider">
-                    {logoSrc ? <img src={logoSrc} alt="" className={`usage-list__icon ${getAssistantLogoClass(provider.provider) ?? ""}`} /> : null}
+                    {logoSrc ? (
+                      <img
+                        src={logoSrc}
+                        alt=""
+                        className={`usage-list__icon ${usageProviderLogoClass(provider.provider) ?? ""}`}
+                      />
+                    ) : null}
                     {getProviderLabel(provider.provider)}
                   </span>
                   <span className="usage-list__meta">
@@ -670,11 +643,7 @@ function OverviewPanel({ overview, snapshots }: { overview: UsageOverview; snaps
       </section>
 
       <section className="usage-section">
-        <UtilizationSection
-          snapshots={snapshots}
-          settings={usageSettings}
-          window={overview.window as TimeWindow}
-        />
+        <UtilizationSection snapshots={snapshots} window={overview.window as TimeWindow} />
       </section>
 
       <BreakdownList

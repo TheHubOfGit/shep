@@ -173,10 +173,21 @@ pub struct LocalUsageDetails {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountUsageSnapshot {
+    pub account_id: String,
+    pub account_email: Option<String>,
+    pub summary_windows: Vec<UsageWindowSnapshot>,
+    pub extra_windows: Vec<UsageWindowSnapshot>,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderUsageSnapshot {
     pub provider: String,
     pub status: String,
     pub fetched_at: String,
+    pub accounts: Vec<AccountUsageSnapshot>,
     pub summary_windows: Vec<UsageWindowSnapshot>,
     pub extra_windows: Vec<UsageWindowSnapshot>,
     pub local_details: Option<LocalUsageDetails>,

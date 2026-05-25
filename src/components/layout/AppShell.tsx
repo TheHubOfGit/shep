@@ -23,10 +23,12 @@ import { useEditorStore } from "../../stores/useEditorStore";
 import { useTerminalSettingsStore } from "../../stores/useTerminalSettingsStore";
 import { useUsageStore } from "../../stores/useUsageStore";
 import { useUsageSettingsStore } from "../../stores/useUsageSettingsStore";
+import { useCodexbarProvidersStore } from "../../stores/useCodexbarProvidersStore";
 import { useUpdateStore } from "../../stores/useUpdateStore";
 import { initNotifications } from "../../lib/notifications";
 import { getErrorMessage } from "../../lib/errors";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useAssistantProvidersStore } from "../../stores/useAssistantProvidersStore";
 
 import type { CommandConfig, CommandState, TerminalTabData, UnifiedTab, SessionMode, WorkspaceConfig } from "../../lib/types";
 const LAST_REPO_STORAGE_KEY = "shep:last-repo-path";
@@ -168,6 +170,8 @@ export default function AppShell() {
   const { loadSettings: loadTerminalSettings } = useTerminalSettingsStore.getState();
   const { fetchSnapshots: fetchUsageSnapshots } = useUsageStore.getState();
   const { loadSettings: loadUsageSettings } = useUsageSettingsStore.getState();
+  const { loadProviders: loadCodexbarProviders } = useCodexbarProvidersStore.getState();
+  const loadAssistantProviders = useAssistantProvidersStore.getState().loadSettings;
 
   useEffect(() => {
     fetchRepos();
@@ -175,6 +179,8 @@ export default function AppShell() {
     void loadEditorSettings();
     void loadTerminalSettings();
     void loadUsageSettings();
+    void loadCodexbarProviders();
+    void loadAssistantProviders();
     void fetchUsageSnapshots();
     const usageRefreshTimer = window.setTimeout(() => {
       void fetchUsageSnapshots();
@@ -199,7 +205,7 @@ export default function AppShell() {
       window.clearTimeout(updateTimer);
       window.clearTimeout(usageRefreshTimer);
     };
-  }, [fetchRepos, fetchGroups, loadEditorSettings, loadTerminalSettings, loadUsageSettings, fetchUsageSnapshots, pushNotice]);
+  }, [fetchRepos, fetchGroups, loadEditorSettings, loadTerminalSettings, loadUsageSettings, loadCodexbarProviders, loadAssistantProviders, fetchUsageSnapshots, pushNotice]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {

@@ -1,25 +1,28 @@
 import { useMemo, useState, useCallback } from "react";
 import { useUsageStore, type TimeWindow } from "../../stores/useUsageStore";
 import { useUsageSettingsStore } from "../../stores/useUsageSettingsStore";
+import { useCodexbarProvidersStore } from "../../stores/useCodexbarProvidersStore";
+import { useAssistantProvidersStore } from "../../stores/useAssistantProvidersStore";
 import { useUIStore } from "../../stores/useUIStore";
-import { assistantLogoSrc, getAssistantLogoClass } from "../../lib/assistantLogos";
+import { usageProviderLogoClass, usageProviderLogoSrc } from "../../lib/usageProviderLogos";
+import { type UtilizationItem } from "../../lib/usageUtilization";
 import {
-  ALL_USAGE_PROVIDERS,
+  buildSortedUtilizationItems,
+  itemDisplayLabel,
+  itemDisplayPct,
+  itemTonePct,
+} from "../../lib/usageSort";
+import {
   TONE_COLORS,
   TONE_TRACK,
   barTone,
-  computePace,
-  formatCost,
   formatPercent,
-  formatReset,
   formatTokenCount,
   getProviderLabel,
   paceLabel,
-  syntheticBudgetWindow,
   type PaceStatus,
 } from "../usage/usageHelpers";
-import type { UsageProvider, UsageSettings, ProviderUsageSnapshot } from "../../lib/types";
-import type { UsageWindowSnapshot } from "../../lib/types";
+import type { UsageQuotaDisplay } from "../../lib/types";
 
 type SidebarWindow = Extract<TimeWindow, "5h" | "7d">;
 
@@ -34,135 +37,17 @@ const PACE_LABEL_COLORS: Record<PaceStatus, string> = {
   over: "var(--status-crashed)",
 };
 
-interface SidebarUtilizationItem {
-  id: string;
-  provider: UsageProvider;
-  label: string;
-  pct: number;
-  tokens: number;
-  sublabel: string;
-  pace: { status: PaceStatus; elapsedPct: number } | null;
-  meta?: string;
-}
-
 interface TooltipState {
-  item: SidebarUtilizationItem;
+  item: UtilizationItem;
   rect: DOMRect;
-}
-
-function sidebarProviderWindows(provider: UsageProvider, snap: ProviderUsageSnapshot, window: SidebarWindow): UsageWindowSnapshot[] {
-  const windows = snap.summaryWindows
-    .filter((sw) => sw.usedPercent != null && sw.sourceType === "provider")
-    .filter((sw) => sw.window === window || sw.window.startsWith("24h_"));
-
-  if (provider !== "gemini") return windows;
-
-  const pro = windows.find((sw) => sw.window === "24h_pro");
-  return pro ? [pro] : windows;
-}
-
-function windowTokenTotal(snap: ProviderUsageSnapshot, window: SidebarWindow): number {
-  if (!snap.localDetails) return 0;
-  return window === "5h" ? snap.localDetails.tokens5h : snap.localDetails.tokens7d;
-}
-
-function windowCostTotal(snap: ProviderUsageSnapshot, window: SidebarWindow): number | null {
-  if (!snap.localDetails) return null;
-  return window === "5h" ? snap.localDetails.cost5h : snap.localDetails.cost7d;
-}
-
-function buildUtilizationItems(
-  snapshots: Record<string, ProviderUsageSnapshot>,
-  settings: UsageSettings,
-  window: SidebarWindow,
-): SidebarUtilizationItem[] {
-  const items: SidebarUtilizationItem[] = [];
-
-  ALL_USAGE_PROVIDERS.forEach((provider) => {
-    const config = settings[provider];
-    const snap = snapshots[provider];
-    if (!config.show || config.budgetMode !== "custom" || config.monthlyBudget == null || config.monthlyBudget <= 0 || !snap?.localDetails) return;
-
-    const budget = config.monthlyBudget;
-    const periodCost = windowCostTotal(snap, window);
-    const budgetWindow = syntheticBudgetWindow(provider, window, periodCost, budget);
-    if (!budgetWindow || budgetWindow.usedPercent == null || budgetWindow.limit == null || budgetWindow.used == null) return;
-
-    const pace = computePace(budgetWindow);
-    const tokens = windowTokenTotal(snap, window);
-
-    items.push({
-      id: `budget-${provider}`,
-      provider,
-      label: `${window} Budget`,
-      pct: budgetWindow.usedPercent,
-      tokens,
-      sublabel: `${formatCost(budgetWindow.used)} spent of ${formatCost(budgetWindow.limit)}`,
-      pace,
-    });
-  });
-
-  ALL_USAGE_PROVIDERS.forEach((provider) => {
-    const config = settings[provider];
-    const snap = snapshots[provider];
-    if (!config.show || !snap) return;
-    const tokens = windowTokenTotal(snap, window);
-
-    sidebarProviderWindows(provider, snap, window)
-      .forEach((w) => {
-        const pace = computePace(w);
-        items.push({
-          id: w.windowId,
-          provider,
-          label: w.window.startsWith("24h_") ? w.label : `${w.label} limit`,
-          pct: w.usedPercent!,
-          tokens,
-          sublabel: w.remainingPercent != null ? `${formatPercent(w.remainingPercent)} remaining` : "",
-          pace,
-          meta: w.resetAt ? `resets in ${formatReset(w.resetAt)}` : undefined,
-        });
-      });
-  });
-
-  // Show providers with show=true even if $0/no activity
-  const seenProviders = new Set(items.map((i) => i.provider));
-  ALL_USAGE_PROVIDERS.forEach((provider) => {
-    const config = settings[provider];
-    if (!config.show || seenProviders.has(provider)) return;
-    const snap = snapshots[provider];
-    const cost = snap?.localDetails ? ((window === "5h" ? snap.localDetails.cost5h : snap.localDetails.cost7d) ?? 0) : 0;
-    const tokens = snap?.localDetails ? (window === "5h" ? snap.localDetails.tokens5h : snap.localDetails.tokens7d) : 0;
-
-    if (config.budgetMode === "custom" && config.monthlyBudget != null && config.monthlyBudget > 0) {
-      items.push({
-        id: `budget-${provider}`,
-        provider,
-        label: `${window} Budget`,
-        pct: 0,
-        tokens,
-        sublabel: `${formatCost(cost)} spent of ${formatCost(config.monthlyBudget)}`,
-        pace: null,
-      });
-    } else {
-      items.push({
-        id: `cost-${provider}`,
-        provider,
-        label: `${window} Cost`,
-        pct: 0,
-        tokens,
-        sublabel: formatCost(cost),
-        pace: null,
-      });
-    }
-  });
-
-  return items.sort((a, b) => b.tokens - a.tokens || b.pct - a.pct);
+  quotaDisplay: UsageQuotaDisplay;
 }
 
 function UsageTooltip({ tip }: { tip: TooltipState }) {
-  const { item } = tip;
+  const { item, quotaDisplay } = tip;
   const top = tip.rect.top + tip.rect.height / 2;
   const left = tip.rect.right + 10;
+  const logoSrc = usageProviderLogoSrc(item.provider);
 
   return (
     <div
@@ -170,11 +55,11 @@ function UsageTooltip({ tip }: { tip: TooltipState }) {
       style={{ top, left, transform: "translateY(-50%)" }}
     >
       <div className="sidebar-usage__tooltip-header">
-        {assistantLogoSrc[item.provider] && (
+        {logoSrc && (
           <img
-            src={assistantLogoSrc[item.provider]}
+            src={logoSrc}
             alt=""
-            className={`sidebar-usage__icon ${getAssistantLogoClass(item.provider) ?? ""}`}
+            className={`sidebar-usage__icon ${usageProviderLogoClass(item.provider) ?? ""}`}
             style={{ opacity: 1 }}
           />
         )}
@@ -184,8 +69,14 @@ function UsageTooltip({ tip }: { tip: TooltipState }) {
 
       <div className="sidebar-usage__tooltip-rows">
         <div className="sidebar-usage__tooltip-row sidebar-usage__tooltip-row--total">
-          <span>Used</span>
-          <span>{formatPercent(item.pct)}</span>
+          <span>{itemDisplayLabel(quotaDisplay)}</span>
+          <span>{formatPercent(itemDisplayPct(item, quotaDisplay))}</span>
+        </div>
+        <div className="sidebar-usage__tooltip-row">
+          <span>{quotaDisplay === "available" ? "Used" : "Available"}</span>
+          <span>
+            {formatPercent(quotaDisplay === "available" ? item.usedPct : item.availablePct)}
+          </span>
         </div>
         <div className="sidebar-usage__tooltip-row">
           <span>Tokens</span>
@@ -217,15 +108,43 @@ function UsageTooltip({ tip }: { tip: TooltipState }) {
 export default function SidebarUsage() {
   const snapshots = useUsageStore((s) => s.snapshots);
   const window = useUsageStore((s) => s.sidebarWindow);
+  const getProviderBudget = useUsageSettingsStore((s) => s.getProviderBudget);
   const usageSettings = useUsageSettingsStore((s) => s.settings);
+  const codexbarProviders = useCodexbarProvidersStore((s) => s.providers);
+  const assistantProviders = useAssistantProvidersStore((s) => s.settings);
+  const enabledProviderIds = useMemo(
+    () => codexbarProviders.filter((provider) => provider.enabled).map((provider) => provider.id),
+    [codexbarProviders],
+  );
   const { setSidebarWindow } = useUsageStore.getState();
   const { toggleUsagePanel } = useUIStore.getState();
 
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
 
   const items = useMemo(
-    () => buildUtilizationItems(snapshots, usageSettings, window),
-    [snapshots, usageSettings, window],
+    () =>
+      buildSortedUtilizationItems(
+        snapshots,
+        enabledProviderIds,
+        getProviderBudget,
+        window,
+        usageSettings.sortMode,
+        usageSettings.customOrder,
+        usageSettings.quotaDisplay,
+        assistantProviders,
+        codexbarProviders,
+      ),
+    [
+      snapshots,
+      enabledProviderIds,
+      getProviderBudget,
+      window,
+      usageSettings.sortMode,
+      usageSettings.customOrder,
+      usageSettings.quotaDisplay,
+      assistantProviders,
+      codexbarProviders,
+    ],
   );
 
   const handleMouseLeave = useCallback(() => setTooltip(null), []);
@@ -252,8 +171,9 @@ export default function SidebarUsage() {
 
       <div className="sidebar-usage__providers">
         {items.map((item) => {
-          const tone = barTone(item.pace, item.pct);
-          const logoSrc = assistantLogoSrc[item.provider];
+          const displayPct = itemDisplayPct(item, usageSettings.quotaDisplay);
+          const tone = barTone(item.pace, itemTonePct(item, usageSettings.quotaDisplay));
+          const logoSrc = usageProviderLogoSrc(item.provider);
 
           return (
             <button
@@ -261,11 +181,17 @@ export default function SidebarUsage() {
               type="button"
               className="sidebar-usage__row"
               onClick={toggleUsagePanel}
-              onMouseEnter={(e) => setTooltip({ item, rect: e.currentTarget.getBoundingClientRect() })}
+              onMouseEnter={(e) =>
+                setTooltip({
+                  item,
+                  rect: e.currentTarget.getBoundingClientRect(),
+                  quotaDisplay: usageSettings.quotaDisplay,
+                })
+              }
               onMouseLeave={handleMouseLeave}
             >
               {logoSrc ? (
-                <img src={logoSrc} alt={item.provider} className={`sidebar-usage__icon ${getAssistantLogoClass(item.provider) ?? ""}`} />
+                <img src={logoSrc} alt={item.provider} className={`sidebar-usage__icon ${usageProviderLogoClass(item.provider) ?? ""}`} />
               ) : (
                 <span className="sidebar-usage__name">{item.provider}</span>
               )}
@@ -275,7 +201,7 @@ export default function SidebarUsage() {
                   <div className="sidebar-usage__bar-track" style={{ background: TONE_TRACK[tone] }} />
                   <div
                     className="sidebar-usage__bar-fill"
-                    style={{ width: `${Math.min(item.pct, 100)}%`, background: TONE_COLORS[tone] }}
+                    style={{ width: `${Math.min(displayPct, 100)}%`, background: TONE_COLORS[tone] }}
                   />
                   {item.pace && (
                     <div
@@ -288,7 +214,7 @@ export default function SidebarUsage() {
               </div>
 
               <span className="sidebar-usage__value">
-                {formatPercent(item.pct)}
+                {formatPercent(displayPct)}
               </span>
             </button>
           );
