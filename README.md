@@ -15,6 +15,8 @@ This repository is **[TheHubOfGit/shep](https://github.com/TheHubOfGit/shep)**, 
 
 Build from source below. For the upstream project and official releases, see [stumptowndoug/shep](https://github.com/stumptowndoug/shep).
 
+**Updating this fork:** see [docs/UPDATING.md](docs/UPDATING.md) for how to pull upstream changes without losing fork features.
+
 ---
 
 Shep gives each repo a dedicated workspace for terminals, AI coding agents, commands, and git-aware workflows. Instead of managing a pile of Terminal tabs, iTerm windows, and half-remembered shell commands, you open one app and work from a single place.
@@ -215,11 +217,7 @@ Release steps are documented in [docs/RELEASING.md](docs/RELEASING.md). This for
 
 ## Syncing with upstream
 
-```bash
-git fetch upstream
-git merge upstream/main
-git push origin main
-```
+See **[docs/UPDATING.md](docs/UPDATING.md)** for the full guide (merge workflow, conflict tips, smoke tests).
 
 ## License
 
