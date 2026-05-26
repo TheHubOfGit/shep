@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::fonts::{self, FontFaceData, FontFamily};
 use crate::git;
-use crate::git::{ChangedFile, CreatedWorktree, DiffFileStat, GitStatus, WorktreeEntry};
+use crate::git::{ChangedFile, CreatedWorktree, DiffFileStat, GitGraph, GitStatus, WorktreeEntry};
 use crate::pty::manager::PtyManager;
 use crate::pty::session::{PtyColorTheme, PtyOutput};
 use crate::usage::{
@@ -440,6 +440,11 @@ pub async fn git_create_branch(path: String, branch_name: String) -> Result<(), 
 #[tauri::command]
 pub async fn git_diff_stats(path: String) -> Result<Vec<DiffFileStat>, String> {
     git::diff_stats(&path)
+}
+
+#[tauri::command]
+pub async fn git_log_graph(path: String) -> Result<GitGraph, String> {
+    git::log_graph(&path)
 }
 
 // ── System commands ────────────────────────────────────────────────

@@ -215,6 +215,30 @@ export interface ChangedFile {
   old_path: string | null;
 }
 
+// ── Git commit graph (visual git panel) ──────────────────────────────
+
+export interface GitGraphCommit {
+  sha: string;
+  short_sha: string;
+  parents: string[];
+  author: string;
+  date: number;          // unix seconds
+  subject: string;
+}
+
+export interface GitGraphRef {
+  name: string;
+  sha: string;
+  kind: "head" | "branch";
+}
+
+export interface GitGraph {
+  commits: GitGraphCommit[];
+  refs: GitGraphRef[];
+  head_sha: string | null;
+  head_branch: string | null;
+}
+
 // ── Port info ───────────────────────────────────────────────────────
 
 // ── Pi config ──────────────────────────────────────────────────────
