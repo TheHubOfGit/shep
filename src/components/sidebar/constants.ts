@@ -8,6 +8,7 @@ export const CODING_ASSISTANTS: CodingAssistant[] = [
   { id: "cursor", name: "Cursor Agent", command: "agent", yoloFlag: "--yolo", modelFlag: "--model" },
   { id: "opencode", name: "Open Code", command: "opencode", yoloFlag: null, modelFlag: "--model" },
   { id: "pi", name: "pi", command: "pi", yoloFlag: null, modelFlag: "--model" },
+  { id: "cline", name: "Cline", command: "cline", prependArgs: ["kanban"], yoloFlag: null, modelFlag: null },
   {
     id: "kiro-cli",
     name: "Kiro",
