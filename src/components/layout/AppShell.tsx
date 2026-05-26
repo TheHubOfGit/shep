@@ -43,7 +43,7 @@ const CommandsPanel = lazy(() => import("../commands/CommandsPanel"));
 const SessionLauncher = lazy(() => import("../session/SessionLauncher"));
 const UsagePanel = lazy(() => import("../usage/UsagePanel"));
 const PortsPanel = lazy(() => import("../ports/PortsPanel"));
-const DiffSummaryPanel = lazy(() => import("../git/DiffSummaryPanel"));
+const GitGraphPanel = lazy(() => import("../git/GitGraphPanel"));
 
 function toCommandConfig(command: CommandState): CommandConfig {
   return {
@@ -629,8 +629,8 @@ export default function AppShell() {
             onClick={(e) => { e.stopPropagation(); useUIStore.getState().toggleDiffPanel(); }}
             onMouseDown={(e) => e.stopPropagation()}
             className={`p-1 rounded transition-opacity hover:opacity-70 ${diffPanelVisible ? "opacity-40" : "opacity-15"}`}
-            title={diffPanelVisible ? "Hide diff panel" : "Show diff panel"}
-            aria-label={diffPanelVisible ? "Hide diff panel" : "Show diff panel"}
+            title={diffPanelVisible ? "Hide git graph" : "Show git graph"}
+            aria-label={diffPanelVisible ? "Hide git graph" : "Show git graph"}
           >
             <PanelRight size={20} />
           </button>
@@ -744,7 +744,7 @@ export default function AppShell() {
 
         {diffPanelVisible && (
           <Suspense fallback={null}>
-            <DiffSummaryPanel />
+            <GitGraphPanel />
           </Suspense>
         )}
       </div>

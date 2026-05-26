@@ -794,3 +794,333 @@ pub fn create_branch(path: &str, branch_name: &str) -> Result<(), String> {
 
     Ok(())
 }
+
+
+// ── Commit graph (visual git panel) ─────────────────────────────────
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitGraphCommit {
+    pub sha: String,
+    pub short_sha: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub date: i64,
+    pub subject: String,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct GitGraphRef {
+    pub name: String,
+    pub sha: String,
+    pub kind: String, // "head" | "branch"
+}
+
+#[derive(serde::Serialize, Clone, Default, Debug, PartialEq, Eq)]
+pub struct GitGraph {
+    pub commits: Vec<GitGraphCommit>,
+    pub refs: Vec<GitGraphRef>,
+    pub head_sha: Option<String>,
+    pub head_branch: Option<String>,
+}
+
+/// Maximum number of commits to include in the graph payload. Matches the
+/// frontend's "scroll for older" cap; 200 keeps the payload small even on
+/// repos with very long histories.
+const GRAPH_MAX_COMMITS: u32 = 200;
+
+const GRAPH_LOG_FORMAT: &str = "%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1e";
+const GRAPH_FIELD_SEP: char = '\x1f';
+const GRAPH_RECORD_SEP: char = '\x1e';
+
+/// Parse the raw stdout of `git log --pretty=format:GRAPH_LOG_FORMAT` into
+/// `GitGraphCommit`s. Pure function — no IO. Records end with `\x1e`, fields
+/// are separated by `\x1f`. Tolerates a trailing newline / partial trailing
+/// record. Malformed records (wrong field count, bad date) are skipped.
+pub fn parse_log_records(stdout: &str) -> Vec<GitGraphCommit> {
+    let mut commits = Vec::new();
+    for record in stdout.split(GRAPH_RECORD_SEP) {
+        // Records are separated by \x1e. The chunk after the final separator is
+        // typically empty (or just a newline) — skip those.
+        let record = record.trim_start_matches('\n');
+        if record.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = record.split(GRAPH_FIELD_SEP).collect();
+        if parts.len() < 6 {
+            continue;
+        }
+        let sha = parts[0].to_string();
+        let short_sha = parts[1].to_string();
+        let parents: Vec<String> = parts[2]
+            .split_whitespace()
+            .map(|s| s.to_string())
+            .collect();
+        let author = parts[3].to_string();
+        let Ok(date) = parts[4].parse::<i64>() else { continue };
+        // The subject can itself contain field separators if a future format
+        // change adds one — re-join everything from index 5 onward with the
+        // field separator to be safe.
+        let subject = parts[5..].join(&GRAPH_FIELD_SEP.to_string());
+        if sha.is_empty() {
+            continue;
+        }
+        commits.push(GitGraphCommit {
+            sha,
+            short_sha,
+            parents,
+            author,
+            date,
+            subject,
+        });
+    }
+    commits
+}
+
+/// Parse the raw stdout of `git for-each-ref --format='%(refname:short)\x1f%(objectname)' refs/heads/`
+/// into `GitGraphRef`s of kind "branch". Pure function.
+fn parse_branch_refs(stdout: &str) -> Vec<GitGraphRef> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() {
+                return None;
+            }
+            let mut parts = line.splitn(2, GRAPH_FIELD_SEP);
+            let name = parts.next()?.to_string();
+            let sha = parts.next()?.to_string();
+            if name.is_empty() || sha.is_empty() {
+                return None;
+            }
+            Some(GitGraphRef {
+                name,
+                sha,
+                kind: "branch".to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Build a structured commit graph for the right-sidebar visual git panel.
+///
+/// Returns up to `GRAPH_MAX_COMMITS` commits reachable from any local branch,
+/// in `--date-order`. Includes:
+/// - all local branch refs (`refs/heads/`)
+/// - the current HEAD sha (or None when there are no commits yet)
+/// - the current branch name (None when HEAD is detached)
+///
+/// On a fresh repo with no commits, returns an empty `GitGraph` (not an
+/// error) so the UI can render its "no commits yet" empty state.
+pub fn log_graph(path: &str) -> Result<GitGraph, String> {
+    // Refs first — independent of whether HEAD points anywhere yet.
+    let refs_output = Command::new("git")
+        .args([
+            "-C",
+            path,
+            "for-each-ref",
+            &format!(
+                "--format=%(refname:short){}%(objectname)",
+                GRAPH_FIELD_SEP
+            ),
+            "refs/heads/",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !refs_output.status.success() {
+        return Err(String::from_utf8_lossy(&refs_output.stderr)
+            .trim()
+            .to_string());
+    }
+    let refs = parse_branch_refs(&String::from_utf8_lossy(&refs_output.stdout));
+
+    // HEAD sha — non-zero when there is no HEAD yet (fresh repo). Treat as None.
+    let head_sha = match Command::new("git")
+        .args(["-C", path, "rev-parse", "HEAD"])
+        .output()
+    {
+        Ok(o) if o.status.success() => Some(
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .to_string(),
+        )
+        .filter(|s| !s.is_empty()),
+        _ => None,
+    };
+
+    // Current branch name — non-zero in detached state, treat as None.
+    let head_branch = match Command::new("git")
+        .args(["-C", path, "symbolic-ref", "--short", "-q", "HEAD"])
+        .output()
+    {
+        Ok(o) if o.status.success() => {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() { None } else { Some(s) }
+        }
+        _ => None,
+    };
+
+    // No commits yet — return what we have without trying to log.
+    if head_sha.is_none() && refs.is_empty() {
+        return Ok(GitGraph {
+            commits: Vec::new(),
+            refs,
+            head_sha,
+            head_branch,
+        });
+    }
+
+    let max_count = format!("--max-count={GRAPH_MAX_COMMITS}");
+    let pretty = format!("--pretty=format:{GRAPH_LOG_FORMAT}");
+    let log_output = Command::new("git")
+        .args([
+            "-C",
+            path,
+            "log",
+            "--branches",
+            &max_count,
+            "--date-order",
+            &pretty,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+
+    let commits = if log_output.status.success() {
+        parse_log_records(&String::from_utf8_lossy(&log_output.stdout))
+    } else {
+        // Repo with refs but no reachable commits is unusual — return empty
+        // rather than an error so the UI degrades gracefully.
+        Vec::new()
+    };
+
+    Ok(GitGraph {
+        commits,
+        refs,
+        head_sha,
+        head_branch,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_log_records_empty_input() {
+        assert!(parse_log_records("").is_empty());
+        assert!(parse_log_records("\n").is_empty());
+        assert!(parse_log_records("\x1e").is_empty());
+    }
+
+    #[test]
+    fn parse_log_records_linear_history() {
+        // Three linear commits, each terminated by \x1e. Real git output
+        // separates records with \x1e\n — the parser handles either.
+        let stdout = format!(
+            "{sha_a}\x1f{short_a}\x1f\x1fAlice\x1f1700000000\x1fInitial commit\x1e\n\
+             {sha_b}\x1f{short_b}\x1f{sha_a}\x1fBob\x1f1700000100\x1fAdd feature\x1e\n\
+             {sha_c}\x1f{short_c}\x1f{sha_b}\x1fAlice\x1f1700000200\x1fFix bug\x1e",
+            sha_a = "a".repeat(40),
+            short_a = "aaaaaaa",
+            sha_b = "b".repeat(40),
+            short_b = "bbbbbbb",
+            sha_c = "c".repeat(40),
+            short_c = "ccccccc",
+        );
+        let commits = parse_log_records(&stdout);
+        assert_eq!(commits.len(), 3);
+        // First (oldest in this listing order) has no parents.
+        assert_eq!(commits[0].sha, "a".repeat(40));
+        assert_eq!(commits[0].short_sha, "aaaaaaa");
+        assert!(commits[0].parents.is_empty());
+        assert_eq!(commits[0].author, "Alice");
+        assert_eq!(commits[0].date, 1_700_000_000);
+        assert_eq!(commits[0].subject, "Initial commit");
+        // Linear: each subsequent commit has exactly one parent.
+        assert_eq!(commits[1].parents, vec!["a".repeat(40)]);
+        assert_eq!(commits[2].parents, vec!["b".repeat(40)]);
+    }
+
+    #[test]
+    fn parse_log_records_merge_with_two_parents() {
+        let stdout = format!(
+            "{merge_sha}\x1f{short}\x1f{p1} {p2}\x1fAlice\x1f1700000300\x1fMerge branch foo\x1e\n",
+            merge_sha = "d".repeat(40),
+            short = "ddddddd",
+            p1 = "a".repeat(40),
+            p2 = "b".repeat(40),
+        );
+        let commits = parse_log_records(&stdout);
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].parents.len(), 2);
+        assert_eq!(commits[0].parents[0], "a".repeat(40));
+        assert_eq!(commits[0].parents[1], "b".repeat(40));
+        assert_eq!(commits[0].subject, "Merge branch foo");
+    }
+
+    #[test]
+    fn parse_log_records_octopus_merge() {
+        let stdout = format!(
+            "{m}\x1f{short}\x1f{p1} {p2} {p3}\x1fAlice\x1f1700000400\x1fOctopus\x1e",
+            m = "e".repeat(40),
+            short = "eeeeeee",
+            p1 = "a".repeat(40),
+            p2 = "b".repeat(40),
+            p3 = "c".repeat(40),
+        );
+        let commits = parse_log_records(&stdout);
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].parents.len(), 3);
+    }
+
+    #[test]
+    fn parse_log_records_skips_malformed_records() {
+        let stdout = format!(
+            "not enough fields\x1e\n\
+             {sha}\x1f{short}\x1f\x1fAlice\x1fnot-a-number\x1fbad date\x1e\n\
+             {sha2}\x1f{short2}\x1f\x1fAlice\x1f1700000500\x1fOK\x1e",
+            sha = "f".repeat(40),
+            short = "fffffff",
+            sha2 = "1".repeat(40),
+            short2 = "1111111",
+        );
+        let commits = parse_log_records(&stdout);
+        // Only the valid record survives.
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].subject, "OK");
+    }
+
+    #[test]
+    fn parse_log_records_subject_with_field_separator_is_preserved() {
+        // If a subject ever contains \x1f (it shouldn't from git, but be
+        // defensive), the parser rejoins trailing fields so nothing is lost.
+        let stdout = format!(
+            "{sha}\x1f{short}\x1f\x1fAlice\x1f1700000600\x1ftricky\x1fsubject\x1e",
+            sha = "2".repeat(40),
+            short = "2222222",
+        );
+        let commits = parse_log_records(&stdout);
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].subject, "tricky\x1fsubject");
+    }
+
+    #[test]
+    fn parse_branch_refs_basic() {
+        let stdout = "main\x1f0123456789012345678901234567890123456789\n\
+                      feat/foo\x1fabcdefabcdefabcdefabcdefabcdefabcdefabcd\n";
+        let refs = parse_branch_refs(stdout);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].name, "main");
+        assert_eq!(refs[0].kind, "branch");
+        assert_eq!(refs[1].name, "feat/foo");
+    }
+
+    #[test]
+    fn parse_branch_refs_skips_blank_and_malformed() {
+        let stdout = "\nmain\x1fdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n\
+                      no-separator-line\n\
+                      \x1fmissing-name\n";
+        let refs = parse_branch_refs(stdout);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].name, "main");
+    }
+}

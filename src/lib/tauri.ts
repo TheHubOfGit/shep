@@ -28,6 +28,7 @@ import type {
   PiConfig,
   PiSettings,
   DiffFileStat,
+  GitGraph,
   AssistantProvidersSettings,
 } from "./types";
 
@@ -263,6 +264,13 @@ export function gitCreateBranch(path: string, branchName: string): Promise<void>
 
 export function gitDiffStats(path: string): Promise<DiffFileStat[]> {
   return invoke("git_diff_stats", { path });
+}
+
+/** Build a structured commit-graph payload (commits, refs, HEAD info) for
+ *  the right-sidebar visual git panel. Returns up to 200 most-recent commits
+ *  reachable from any local branch, in --date-order. */
+export function gitLogGraph(path: string): Promise<GitGraph> {
+  return invoke("git_log_graph", { path });
 }
 
 // ── System commands ────────────────────────────────────────────────
