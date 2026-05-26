@@ -15,7 +15,9 @@ describe("built-in assistant providers", () => {
       yoloFlag: null,
       modelFlag: null,
     });
-    expect(assistantLogoSrc.cline).toBe("https://lobehub.com/icons/cline");
+    expect(assistantLogoSrc.cline).toContain("data:image/svg+xml");
+    expect(assistantLogoSrc.cline).toContain("%23fff");
+    expect(assistantLogoSrc.cline).not.toContain("lobehub.com");
   });
 
   it("includes Cline in default order and merged assistants", () => {

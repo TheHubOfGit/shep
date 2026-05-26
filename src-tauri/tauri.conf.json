@@ -35,7 +35,7 @@
         "default-src": "'self' customprotocol: asset:",
         "script-src": "'self' 'wasm-unsafe-eval'",
         "connect-src": "ipc: http://ipc.localhost https://github.com https://objects.githubusercontent.com",
-        "img-src": "'self' asset: http://asset.localhost data: blob: https://antigravity.google https://kiro.dev https://lobehub.com",
+        "img-src": "'self' asset: http://asset.localhost data: blob: https://antigravity.google https://kiro.dev",
         "style-src": "'unsafe-inline' 'self'",
         "font-src": "'self' data:",
         "object-src": "'none'",
@@ -45,7 +45,7 @@
       "devCsp": {
         "default-src": "'self' customprotocol: asset: http://localhost:5173",
         "connect-src": "ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173 https://github.com https://objects.githubusercontent.com",
-        "img-src": "'self' asset: http://asset.localhost data: blob: http://localhost:5173 https://antigravity.google https://kiro.dev https://lobehub.com",
+        "img-src": "'self' asset: http://asset.localhost data: blob: http://localhost:5173 https://antigravity.google https://kiro.dev",
         "style-src": "'unsafe-inline' 'self' http://localhost:5173",
         "font-src": "'self' data: http://localhost:5173",
         "object-src": "'none'",
